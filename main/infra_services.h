@@ -1,7 +1,6 @@
-// Opt-in SRP, native mDNS, discovery follow, Backbone TMF and BBR observer
+// SRP, native mDNS, discovery follow, Backbone TMF and listener snapshot
 // coordination for main/infra.c. Included only by main/infra.c.
 
-#ifdef LAB_SRP_MDNS
 // The routing worker owns InfraIf in automatic mode. Discovery may only
 // borrow it while the same installed prefixes and Thread identity are live.
 static unsigned srp_epoch; // OT lock
@@ -30,12 +29,9 @@ static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
 {
     return discovery_path_ready(ot, epoch) && same_active_dataset(ot, &active);
 }
-#endif
 
-#ifdef LAB_SRP
 bool infra_srp_on(otInstance *ot)
 {
-#ifdef LAB_SRP_MDNS
     if (infra_configured()) {
         follow.state = FOLLOW_OFF;
         unsigned epoch = lab_discovery_epoch();
@@ -49,16 +45,13 @@ bool infra_srp_on(otInstance *ot)
         lab_srp_stop(ot);
         return false;
     }
-#endif
     if (!manual_session(ot)) {
         lab_srp_stop(ot);
         return false;
     }
     return lab_srp_start(ot);
 }
-#endif
 
-#ifdef LAB_BTMF
 // The backbone socket and SRP server can be started independently.
 static unsigned btmf_epoch; // OT lock
 
@@ -76,9 +69,7 @@ bool infra_btmf_on(otInstance *ot)
     btmf_epoch = epoch;
     return true;
 }
-#endif
 
-#ifdef LAB_SRP_MDNS
 void infra_mdns_off(otInstance *ot)
 {
     follow.state = FOLLOW_OFF;
@@ -133,9 +124,7 @@ fail:
     infra_mdns_off(ot);
     return false;
 }
-#endif
 
-#ifdef LAB_SRP_MDNS
 // inspect() puts the valid slot-zero address first. Keep it across the
 // withdrawal, when there is no live mDNS socket to detect replacement.
 static otIp6Address follow_link_local;
@@ -208,15 +197,11 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct 
         }
     }
     if (listening && *poll_ms > 100) *poll_ms = 100;
-#ifdef LAB_BTMF
     lab_btmf_poll(ot, lab_btmf_busy() && discovery_path_ready(ot, btmf_epoch));
     lab_group_drain(ot);
     if (lab_btmf_busy() && *poll_ms > 100) *poll_ms = 100;
-#endif
 }
-#endif
 
-#ifdef LAB_BBR
 #include "bbr_observer.h"
 
 static atomic_bool observation_queued;
@@ -256,4 +241,3 @@ static void observe_thread(void)
         tcpip_try_callback(consume_observation, NULL) != ERR_OK)
         atomic_store(&observation_queued, false);
 }
-#endif

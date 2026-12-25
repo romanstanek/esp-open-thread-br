@@ -5,37 +5,14 @@ if(NOT LAB_BOARD MATCHES "^[a-z0-9_-]+$" OR NOT EXISTS "${profile}")
     message(FATAL_ERROR "Unknown LAB_BOARD: ${LAB_BOARD}")
 endif()
 set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;${profile}")
-# Opt-in dual OTA slots with app rollback. Use tools/build.sh --ota, which
-# keeps it in its own build directory (docs/ota-rollback.md).
-option(LAB_FAST_NUD "Advertise 5 s neighbor reachability on an isolated LAN" OFF)
+# Every image carries the whole router: routing, the SRP server, Ethernet
+# mDNS, multicast listener tracking and Backbone TMF. The only build choices
+# are the partition layout, the bench recorders and the P4 USB radio supervisor.
 option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
-option(LAB_SRP "Thread-local SRP server experiment" OFF)
-option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for opt-in SRP" OFF)
-option(LAB_BBR "Experimental Thread listener observation alongside Ethernet MLD" OFF)
-option(LAB_BTMF "Isolated Ethernet Backbone TMF experiment" OFF)
-option(LAB_USB_RECOVERY "Isolated P4 USB RCP recovery experiment" OFF)
-option(LAB_OTA_RECOVERY "Explicitly combine P4 USB RCP recovery with OTA rollback" OFF)
-if(NOT LAB_OTA_RECOVERY MATCHES "^(ON|OFF)$")
-    message(FATAL_ERROR "LAB_OTA_RECOVERY must be ON or OFF")
-endif()
-if(LAB_OTA_RECOVERY AND (NOT LAB_USB_RECOVERY OR NOT LAB_OTA))
-    message(FATAL_ERROR "LAB_OTA_RECOVERY requires both LAB_USB_RECOVERY and LAB_OTA")
-endif()
-if(LAB_USB_RECOVERY AND (NOT LAB_BOARD STREQUAL "p4" OR (LAB_OTA AND NOT LAB_OTA_RECOVERY) OR LAB_FAST_NUD OR
-                        LAB_SRP OR LAB_SRP_MDNS OR LAB_BBR OR LAB_BTMF))
-    message(FATAL_ERROR "LAB_USB_RECOVERY requires the isolated P4 factory or explicit OTA recovery profile")
-endif()
-if(LAB_BTMF AND NOT LAB_BBR)
-    message(FATAL_ERROR "LAB_BTMF requires LAB_BBR")
-endif()
-if(LAB_BBR AND NOT LAB_SRP_MDNS)
-    message(FATAL_ERROR "LAB_BBR requires LAB_SRP_MDNS")
-endif()
-if(LAB_SRP_MDNS AND NOT LAB_SRP)
-    message(FATAL_ERROR "LAB_SRP_MDNS requires LAB_SRP")
-endif()
-if(LAB_SRP AND LAB_OTA)
-    message(FATAL_ERROR "Build the SRP experiment separately from OTA")
+option(LAB_DIAG "Bench packet traces and the echo queue and fragment timeout recorders" OFF)
+option(LAB_USB_RECOVERY "P4 USB radio restart supervisor" OFF)
+if(LAB_USB_RECOVERY AND NOT LAB_BOARD STREQUAL "p4")
+    message(FATAL_ERROR "LAB_USB_RECOVERY requires the P4 board")
 endif()
 if(LAB_OTA)
     list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.ota.defaults")
@@ -60,8 +37,7 @@ project(open_br_ping)
 if(LAB_BOARD STREQUAL "p4")
     if(NOT CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM OR CONFIG_OPENTHREAD_BORDER_ROUTER
        OR CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE OR NOT CONFIG_ETHERNET_PHY_IP101
-       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OR LAB_FAST_NUD OR (LAB_BBR AND NOT LAB_BTMF)
-       OR (LAB_SRP AND NOT LAB_SRP_MDNS))
+       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
         message(FATAL_ERROR "P4 requires the experimental pre-v3 USB Spinel/IP101 profile")
     endif()
 elseif(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)
@@ -124,44 +100,34 @@ file(GLOB br_sources CONFIGURE_DEPENDS "${br_dir}/*.cpp")
 target_sources(${ot_lib} PRIVATE ${br_sources} "${CMAKE_CURRENT_SOURCE_DIR}/main/election.cpp")
 target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1)
 
-if(LAB_SRP)
-    # All users of the OpenThread instance must agree on the core layout.
-    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1
-        OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1)
-endif()
+# All users of the OpenThread instance must agree on the core layout.
+target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1
+    OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1)
 
-if(LAB_SRP_MDNS)
-    include(boards/split_browse.cmake)
-    openbr_install_split_browse(${ot_lib})
-    # Resolve link-local mDNS peers without putting revocable packets into
-    # the stack's untagged ND queue. Only the mDNS profile needs this shim.
-    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
-    get_target_property(lwip_sources ${lwip_lib} SOURCES)
-    set(nd_sources "${lwip_sources}")
-    list(FILTER nd_sources INCLUDE REGEX "(^|/)core/ipv6/nd6[.]c$")
-    list(LENGTH nd_sources nd_count)
-    if(NOT nd_count EQUAL 1)
-        message(FATAL_ERROR "Expected one pinned lwIP ND6 implementation")
-    endif()
-    list(REMOVE_ITEM lwip_sources "${nd_sources}")
-    set_property(TARGET ${lwip_lib} PROPERTY SOURCES "${lwip_sources}")
-    target_sources(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/main/mdns_nd6.c")
-    target_include_directories(${lwip_lib} PRIVATE "$ENV{IDF_PATH}/components/lwip/lwip/src/core/ipv6")
-    target_compile_definitions(${ot_lib} PUBLIC
-        OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
-        OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1
-        OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0
-        OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE=1
-        OPENTHREAD_CONFIG_SRP_SERVER_ADVERTISING_PROXY_ENABLE=1)
+include(boards/split_browse.cmake)
+openbr_install_split_browse(${ot_lib})
+# Resolve link-local mDNS peers without putting revocable packets into
+# the stack's untagged ND queue.
+idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+get_target_property(lwip_sources ${lwip_lib} SOURCES)
+set(nd_sources "${lwip_sources}")
+list(FILTER nd_sources INCLUDE REGEX "(^|/)core/ipv6/nd6[.]c$")
+list(LENGTH nd_sources nd_count)
+if(NOT nd_count EQUAL 1)
+    message(FATAL_ERROR "Expected one pinned lwIP ND6 implementation")
 endif()
-
-if(LAB_BBR)
-    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1)
-endif()
-
-if(LAB_BTMF)
-    include(boards/btmf.cmake)
-endif()
+list(REMOVE_ITEM lwip_sources "${nd_sources}")
+set_property(TARGET ${lwip_lib} PROPERTY SOURCES "${lwip_sources}")
+target_sources(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/main/mdns_nd6.c")
+target_include_directories(${lwip_lib} PRIVATE "$ENV{IDF_PATH}/components/lwip/lwip/src/core/ipv6")
+target_compile_definitions(${ot_lib} PUBLIC
+    OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
+    OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1
+    OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0
+    OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE=1
+    OPENTHREAD_CONFIG_SRP_SERVER_ADVERTISING_PROXY_ENABLE=1
+    OPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1)
+include(boards/btmf.cmake)
 
 if(LAB_USB_RECOVERY)
     # A stalled console must not block the transport's USB callbacks or

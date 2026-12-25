@@ -11,7 +11,7 @@ function(openbr_group_lan)
         "${CMAKE_SOURCE_DIR}/include" "${lwip}/src/include" "${lwip}/contrib/ports/unix/port/include")
     target_compile_options(group_lan PRIVATE -UNDEBUG)
     target_compile_definitions(group_lan PRIVATE OPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1
-        GROUP_STACK=1 LAB_BTMF=1 LAB_BBR=1 LAB_MLD=1 LWIP_ETHERNET=1)
+        GROUP_STACK=1 LWIP_ETHERNET=1)
     foreach(src init def ip inet_chksum mem memp netif pbuf stats udp ipv6/ip6 ipv6/ip6_addr
                 ipv6/nd6 ipv6/icmp6 ipv6/mld6)
         target_sources(group_lan PRIVATE "${core}/${src}.c")

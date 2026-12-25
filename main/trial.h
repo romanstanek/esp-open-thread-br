@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
-// Stage 2 OTA trial (docs/ota-rollback.md). Active only in builds with
+// OTA trial. Active only in builds with
 // CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP. A pending image needs a
 // checkpoint. A selected NEW image failed to acquire its pending marker
 // and is rejected if the previous image still verifies.

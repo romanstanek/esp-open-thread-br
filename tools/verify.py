@@ -6,7 +6,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from fast_nud import check_fast_nud
 from ota_layout import LayoutError, check, check_flash_plan, parse
 
 
@@ -37,7 +36,7 @@ def matches_board(image, flags):
             re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
 
 
-def verify_app_image(build, flags, fast_nud):
+def verify_app_image(build, flags):
     """Match the unsigned IDF image to the ELF used for symbol checks."""
     image = (build / "open_br_ping.bin").read_bytes()
     # ESP image header (24), first segment header (8), esp_app_desc_t
@@ -54,7 +53,6 @@ def verify_app_image(build, flags, fast_nud):
         raise SystemExit("Application binary and verified ELF do not match")
     if not matches_board(image, flags):
         raise SystemExit("Application image target mismatch")
-    check_fast_nud(image, fast_nud)
     return digest.hex()
 
 
@@ -209,163 +207,50 @@ def verify_spinel_adapter(build, database, board):
         raise SystemExit(f"Expected {board} Spinel adapter exactly once in this build")
 
 
-SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
-ECHO_REPLY_SHA256 = "5d0f2cc451ced9a0d6c87ba2ed62d95b01df88958c4336a9996509d636feb591"
-ECHO_QUEUE_SHA256 = "eb435f1560f8e9b1cc855d822abfcab027001d4302afcae45c2db0411479209e"
-FRAG_TIMEOUT_SHA256 = "4adaa719f3fc55c14c0a20603dd289d78c6e4e8ab5ef6eaaaa5315e2a7b3b74b"
-FIRST_RA_SHA256 = "c22ccb3cfc4d2f2811ac7ed06162b4f8319c641c64ea80f185f5791772e427d7"
-PRIOR_RA_MODULE = "618173c85b914dceac753cf449d321ed3bf49e30e09fa7f9f75170bacc2491d7"
-PRIOR_RA_SHA256 = "1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0"
+# Sources that boards/*.cmake generate from the pinned SDK: the generated
+# file, the stock source it replaces and the hooks the image must define.
+# The CMake modules pin the input digests and fail on a missed replacement.
+PATCHED = (
+    ("first_ra.cpp", "routing_manager.cpp", ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed",
+                                             "lab_initial_ra_reset", "lab_initial_ra_defer")),
+    ("echo_reply.cpp", "icmp6.cpp", ("lab_echo_outcome",)),
+    ("split_mdns.cpp", "mdns.cpp", ()),
+)
+# Only a LAB_DIAG image carries the bench recorders and their two patches.
+DIAG_PATCHED = (
+    ("echo_queue_glue.c", "esp_openthread_netif_glue.c", ("lab_echo_queue_record", "lab_echo_queue_print")),
+    ("frag_timeouts.cpp", "mesh_forwarder.cpp", ("lab_frag_timeout_record", "lab_frag_timeout_print")),
+)
+DIAG_COMMANDS = {"lab_peer_control", "lab_admit_control", "lab_return_control", "lab_drop_control",
+                 "lab_report_control"}
+TEST_UNITS = {"test_first_ra.cpp", "stop_path.cpp", "test_echo_reply.cpp", "nexus_reply.cpp", "echo_metrics.cpp",
+              "esp_echo_queue.c", "esp_echo_glue.inc", "host_echo_lwip.c", "wired_mesh_forwarder.cpp",
+              "nexus_fragment.hpp", "fragment_fault.hpp", "fragment_loss.hpp", "wired_echo.hpp"}
+TEST_SYMBOLS = (r"\b(?:lab_test_ra_(?:fail|drop|defer)\b|intervalReply\b|IntervalReply::|lab_test_echo_\w+|"
+                r"echo_queue_(?:start|push|push_sized|depth|wakes|drain|force_wake)\b|host_echo_lwip\b|"
+                r"wired_peer_(?:start|echo|finish)\b|fragmentTrace\b|FragmentTrace::|FragmentFault::|"
+                r"FragmentLoss\(|WiredHost::|WiredEcho\()")
 
 
-def _btmf_project_uses(root, module):
-    # Historical fleets retain their own source checkout. Never infer the
-    # policy from the presence of an output that could itself be missing.
-    project = root / "boards/btmf.cmake"
-    return (root == Path(__file__).resolve().parents[1] or (root / "boards" / module).is_file()
-            or (project.is_file() and module in project.read_text()))
-
-
-def first_ra_project(root):
-    return _btmf_project_uses(root, "first_ra.cmake")
-
-
-def echo_reply_project(root):
-    return _btmf_project_uses(root, "echo_reply.cmake")
-
-
-def echo_queue_project(root):
-    return _btmf_project_uses(root, "echo_queue.cmake")
-
-
-def frag_timeout_project(root):
-    return _btmf_project_uses(root, "frag_timeouts.cmake")
-
-
-def verify_frag_timeout(build, database, nm, btmf):
-    generated = build.resolve() / "frag_timeouts.cpp"
-    test_units = {"wired_mesh_forwarder.cpp", "nexus_fragment.hpp", "fragment_fault.hpp",
-                  "fragment_loss.hpp", "wired_echo.hpp"}
-    sources = list(compilation_sources(database, test_units | {generated.name, "mesh_forwarder.cpp"}))
-    if any(source.name in test_units for source in sources) or re.search(
-            r"\b(?:fragmentTrace\b|FragmentTrace::|FragmentFault::|FragmentLoss\(|WiredHost::|WiredEcho\()", nm):
-        raise SystemExit("Unexpected Nexus fragment test code in firmware")
-    hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
-             for name in ("lab_frag_timeout_record", "lab_frag_timeout_print")}
-    detected = any(hooks.values()) or any(source.name == generated.name for source in sources)
-    if not btmf:
-        if detected:
-            raise SystemExit("Unexpected fragment timeout hook in non-BTMF image")
-        return
-    if not detected and not frag_timeout_project(generated.parent.parent):
-        return
-    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
-            or generated.is_symlink() or not generated.is_file()):
-        raise SystemExit("Expected only this build's fragment timeout source exactly once")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != FRAG_TIMEOUT_SHA256:
-        raise SystemExit("Unexpected fragment timeout source digest")
-    for name, kinds in hooks.items():
-        if kinds != ["T"]:
-            raise SystemExit(f"Expected global {name} function")
-    print("PASS  OpenThread fragment timeout hooks linked")
-
-
-def verify_echo_queue(build, database, nm, btmf):
-    generated = build.resolve() / "echo_queue_glue.c"
-    test_units = {"esp_echo_queue.c", "esp_echo_glue.inc", "host_echo_lwip.c"}
-    sources = list(compilation_sources(database, test_units | {generated.name, "esp_openthread_netif_glue.c"}))
-    if any(source.name in test_units for source in sources) or re.search(
-            r"\b(?:echo_queue_(?:start|push|push_sized|depth|wakes|drain|force_wake)|host_echo_lwip|"
-            r"wired_peer_(?:start|echo|finish))\b", nm):
-        raise SystemExit("Unexpected Nexus ESP echo queue test code in firmware")
-    hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
-             for name in ("lab_echo_queue_record", "lab_echo_queue_print")}
-    detected = any(hooks.values()) or any(source.name == generated.name for source in sources)
-    if not btmf:
-        if detected:
-            raise SystemExit("Unexpected echo queue hook in non-BTMF image")
-        return
-    if not detected and not echo_queue_project(generated.parent.parent):
-        return
-    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
-            or generated.is_symlink() or not generated.is_file()):
-        raise SystemExit("Expected only this build's echo queue source exactly once")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != ECHO_QUEUE_SHA256:
-        raise SystemExit("Unexpected echo queue source digest")
-    for name, kinds in hooks.items():
-        if kinds != ["T"]:
-            raise SystemExit(f"Expected global {name} function")
-    print("PASS  ESP netif echo queue hooks linked")
-
-
-def verify_echo_reply(build, database, nm, btmf):
-    generated = build.resolve() / "echo_reply.cpp"
-    test_units = {"test_echo_reply.cpp", "nexus_reply.cpp", "echo_metrics.cpp"}
-    sources = list(compilation_sources(database, test_units | {generated.name, "icmp6.cpp"}))
-    if any(source.name in test_units for source in sources) or re.search(
-            r"\b(?:intervalReply\b|IntervalReply::|lab_test_echo_\w+)", nm):
-        raise SystemExit("Unexpected Nexus echo test code in firmware")
-    hook = re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+lab_echo_outcome$", nm)
-    detected = hook or any(source.name == generated.name for source in sources)
-    if not btmf:
-        if detected:
-            raise SystemExit("Unexpected echo reply hook in non-BTMF image")
-        return
-    if not detected and not echo_reply_project(generated.parent.parent):
-        return
-    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
-            or generated.is_symlink() or not generated.is_file()):
-        raise SystemExit("Expected only this build's echo reply source exactly once")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != ECHO_REPLY_SHA256:
-        raise SystemExit("Unexpected echo reply source digest")
-    if hook != ["T"]:
-        raise SystemExit("Expected global lab_echo_outcome function")
-    print("PASS  Echo reply outcome hook linked")
-
-
-def verify_first_ra(build, database, nm, btmf):
-    generated = build.resolve() / "first_ra.cpp"
-    # The Nexus harness injects send failures and supplies a mock readiness
-    # hook. Neither belongs in firmware, including pre-gate images.
-    test_units = {"test_first_ra.cpp", "stop_path.cpp"}
-    sources = list(compilation_sources(database, test_units | {generated.name, "routing_manager.cpp"}))
-    if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_(?:fail|drop|defer)\b", nm):
-        raise SystemExit("Unexpected Nexus RA test code in firmware")
-    hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
-             for name in ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset",
-                          "lab_initial_ra_defer")}
-    detected = any(hooks.values()) or any(source.name == generated.name for source in sources)
-    if not btmf:
-        if detected:
-            raise SystemExit("Unexpected initial RA gate in non-BTMF image")
-        return
-    if not detected and not first_ra_project(generated.parent.parent):
-        return
-    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
-            or generated.is_symlink() or not generated.is_file()):
-        raise SystemExit("Expected only this build's initial RA source exactly once")
-    # Historical builds must retain the matching generator and symbol set.
-    module = generated.parent.parent / "boards/first_ra.cmake"
-    prior = (module.is_file() and not module.is_symlink() and
-             hashlib.sha256(module.read_bytes()).hexdigest() == PRIOR_RA_MODULE)
-    if prior and hooks.pop("lab_initial_ra_defer"):
-        raise SystemExit("Unexpected installation notification in prior initial RA build")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != (PRIOR_RA_SHA256 if prior else FIRST_RA_SHA256):
-        raise SystemExit("Unexpected initial RA source digest")
-    for name, definitions in hooks.items():
-        if definitions != ["T"]:
-            raise SystemExit(f"Expected global {name} function")
-    print("PASS  Initial RA gate linked")
-
-
-def verify_split_mdns(build, database):
-    generated = build.resolve() / "split_mdns.cpp"
-    sources = list(compilation_sources(database, {generated.name, "mdns.cpp"}))
-    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
-            or generated.is_symlink() or not generated.is_file()):
-        raise SystemExit("Expected only this build's split mDNS source exactly once")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != SPLIT_MDNS_SHA256:
-        raise SystemExit("Unexpected split mDNS source digest")
+def verify_patched(build, database, nm, names, diag):
+    if list(compilation_sources(database, TEST_UNITS)) or re.search(TEST_SYMBOLS, nm):
+        raise SystemExit("Unexpected host test code in firmware")
+    for name, stock, hooks in PATCHED + (DIAG_PATCHED if diag else ()):
+        generated = build.resolve() / name
+        sources = list(compilation_sources(database, {name, stock}))
+        if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
+                or generated.is_symlink() or not generated.is_file()):
+            raise SystemExit(f"Expected only this build's {name} in place of {stock}")
+        for hook in hooks:
+            if re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{hook}$", nm) != ["T"]:
+                raise SystemExit(f"Expected global {hook} function")
+    recorders = DIAG_COMMANDS | {hook for _, _, hooks in DIAG_PATCHED for hook in hooks}
+    if diag:
+        if missing := recorders - names:
+            raise SystemExit(f"Missing bench recorders: {sorted(missing)}")
+    elif (present := recorders & names) or list(compilation_sources(database, {n for n, _, _ in DIAG_PATCHED})):
+        raise SystemExit(f"Unexpected bench recorders in standard image: {sorted(present)}")
+    print("PASS  Patched OpenThread sources linked exactly once" + (", bench recorders included" if diag else ""))
 
 
 def verify_split_browse(build, database, *, p4=False):
@@ -427,29 +312,21 @@ def verify_usb_recovery(cache, names):
     mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_USB_RECOVERY setting")
-    combined = cache.get("LAB_OTA_RECOVERY", "OFF")
-    if combined not in ("ON", "OFF"):
-        raise SystemExit("Invalid LAB_OTA_RECOVERY setting")
-    ota = cache.get("LAB_OTA", "OFF").upper()
+    ota = cache.get("LAB_OTA", "OFF").upper() == "ON"
     trial = {"trial_usb_restart_allowed", "lab_usb_trial_ready"}
-    if combined == "ON":
-        if mode != "ON" or ota != "ON":
-            raise SystemExit("LAB_OTA_RECOVERY requires both LAB_USB_RECOVERY and LAB_OTA")
-    elif trial & names:
-        raise SystemExit("Unexpected OTA USB recovery hook outside combined profile")
     hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
              "lab_usb_incompatible", "lab_usb_receive", "lab_usb_startup_exit",
              "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
     if mode == "OFF":
-        if hooks & names:
+        if (hooks | trial) & names:
             raise SystemExit("Unexpected USB recovery hook in standard image")
         return
-    other = ("LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF")
-    if (cache.get("LAB_BOARD") != "p4" or ota != combined or
-            any(cache.get(key, "OFF").upper() != "OFF" for key in other)):
-        raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory or explicit OTA recovery profile")
-    if combined == "ON":
+    if cache.get("LAB_BOARD") != "p4":
+        raise SystemExit("LAB_USB_RECOVERY requires the P4 board")
+    if ota:
         hooks.update(trial)
+    elif trial & names:
+        raise SystemExit("Unexpected OTA USB recovery hook in factory image")
     required = hooks | {"otExitSetHandler", "usb_rcp_supervise", "usb_rcp_recover", "otPlatRadioGetTransmitPower",
                         "esp_openthread_platform_workflow_register",
                         "esp_openthread_register_rcp_failure_handler",
@@ -457,21 +334,13 @@ def verify_usb_recovery(cache, names):
                         "esp_openthread_set_coprocessor_reset_failure_callback"}
     if required - names:
         raise SystemExit("Missing USB recovery symbols " + ", ".join(sorted(required - names)))
-    print("PASS  Experimental P4 USB recovery hook linked" + (" with OTA rollback" if combined == "ON" else ""))
+    print("PASS  P4 USB recovery hook linked" + (" with OTA rollback" if ota else ""))
 
 
-def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None):
-    if mode not in ("ON", "OFF"):
-        raise SystemExit("Invalid LAB_BTMF setting")
+def verify_btmf(build, database, names, *, p4=False):
     forwarding = {"lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
                   "lab_group_preflight", "lab_btmf_standby", "lab_btmf_role_changed",
                   "lab_group_token", "lab_btmf_primary", "listener_snapshot_prepare", "mcast_decide"}
-    if mode == "OFF":
-        if forwarding.intersection(names) or any(name.startswith(("lab_btmf_", "otPlatUdp")) for name in names):
-            raise SystemExit("Unexpected Backbone TMF transport in non-BTMF image")
-        return
-    if bbr != "ON":
-        raise SystemExit("LAB_BTMF requires LAB_BBR")
     required = forwarding | {"lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
                 "otPlatUdpSocket", "otPlatUdpClose", "otPlatUdpBind", "otPlatUdpBindToNetif",
                 "otPlatUdpSend", "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup"}
@@ -488,14 +357,6 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
                 staged.read_bytes() != source.read_bytes()):
             raise SystemExit("Missing or stale P4 Backbone TMF transport source")
         source = staged
-    elif fleet_root is not None:
-        # Retained UART builds name the owning checkout's implementation.
-        # Only accept an exact copy beside this fleet's build directories.
-        retained = fleet_root.resolve() / "main" / "btmf.c"
-        if (build.resolve().parent != fleet_root.resolve() or retained.resolve() != retained or
-                not retained.is_file() or retained.read_bytes() != source.read_bytes()):
-            raise SystemExit("Missing or stale fleet Backbone TMF transport source")
-        source = retained
     expected = {build.resolve() / "btmf_udp6.cpp", source}
     filenames = {"btmf_udp6.cpp", "btmf.c", "udp6.cpp", "esp_openthread_udp.c"}
     sources = list(compilation_sources(database, filenames))
@@ -503,7 +364,7 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
             {source.resolve() for source in sources} != expected or
             any(path.is_symlink() or not path.is_file() for path in expected)):
         raise SystemExit("Expected only this build's Backbone TMF transport sources, exactly once each")
-    print("PASS  Isolated Backbone TMF transport linked")
+    print("PASS  Backbone TMF transport linked")
 
 
 def verify_board_flags(board, flags):
@@ -556,8 +417,7 @@ def verify_board_flags(board, flags):
     return driver
 
 
-def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False,
-           require_mdns_interpose=False):
+def verify(build, status_log=None):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     p4 = board == "p4"
@@ -630,91 +490,36 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         missing = {"trial_uart_restart_allowed", "trial_uart_fault"} - names
         if missing:
             raise SystemExit(f"Missing UART trial restart gate: {sorted(missing)}")
-    mode = cache.get("LAB_SRP", "OFF").upper()
-    srp = mode in ("ON", "1", "TRUE", "YES", "Y")
-    if not srp and mode not in ("OFF", "0", "FALSE", "NO", "N"):
-        raise SystemExit(f"Invalid LAB_SRP setting {mode!r}")
     server = {"otDnssdGetCounters", "lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
               "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost"}
-    mdns_mode = cache.get("LAB_SRP_MDNS", "OFF").upper()
-    if mdns_mode not in ("ON", "OFF"):
-        raise SystemExit(f"Invalid LAB_SRP_MDNS setting {mdns_mode!r}")
-    proxy = "ot::Srp::AdvertisingProxy::" in nm
-    discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::" in nm
     binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
                "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve", "mld_process_packet"}
-    bbr = cache.get("LAB_BBR", "OFF").upper()
+               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve",
+               "mld_process_packet", "infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
+               "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released"}
     monitor = {"lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
                "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
                "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState"}
-    if bbr not in ("ON", "OFF"):
-        raise SystemExit("Invalid LAB_BBR setting")
-    if bbr == "ON":
-        if mdns_mode != "ON" or not monitor <= names:
-            raise SystemExit(f"Expected BBR observation with mDNS, missing {sorted(monitor - names)}")
-        if cache.get("LAB_BTMF", "OFF").upper() == "OFF" and "listener_snapshot_prepare" in names:
-            raise SystemExit("Unexpected multicast packet preparation in passive BBR image")
-        print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
-    elif monitor.intersection(names):
-        raise SystemExit("Unexpected BBR observation in non-BBR image")
-    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4, fleet_root=fleet_root)
-    verify_first_ra(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
-    verify_echo_reply(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
-    verify_echo_queue(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
-    verify_frag_timeout(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
-    if mdns_mode == "ON":
-        if not srp or not proxy or not binding <= names:
-            raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
-        if not discovery:
-            raise SystemExit("Missing DNS-SD discovery proxy")
-        if flags.get("LWIP_NETIF_LOOPBACK") != "1":
-            raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
-        verify_split_browse(build, commands, p4=p4)
-        verify_split_mdns(build, commands)
-        print("PASS  Native mDNS, SRP advertising proxy and DNS-SD discovery proxy linked")
-    elif proxy or binding.intersection(names):
-        raise SystemExit("Unexpected SRP advertising proxy")
-    elif discovery:
-        raise SystemExit("Unexpected DNS-SD discovery proxy")
-    if srp:
-        if layout != "factory" or not server <= names:
-            raise SystemExit(f"Expected factory SRP build, missing symbols {sorted(server - names)}")
-        print("PASS  Thread-local SRP server linked with DNS-SD counters")
-    elif server.intersection(names):
-        raise SystemExit("Unexpected SRP server in standard build")
-    fast_nud = cache.get("LAB_FAST_NUD", "OFF")
-    elf_digest = verify_app_image(build, flags, fast_nud)
-    if require_srp_interpose or require_mdns_interpose:
-        # The linker resolves __real_ calls to the plain public API names.
-        # Require global code definitions, not data or local lookalikes.
-        setters = {"otSrpServerSetEnabled", "otSrpServerSetAutoEnableMode"}
-        required = setters | {"__wrap_" + name for name in setters}
-        functions = set(re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+T[ \t]+(\w+)$", nm))
-        if not srp or not required <= functions:
-            raise SystemExit(f"Expected SRP interposition, missing {sorted(required - functions)}")
-        print("PASS  SRP enable and auto-enable wrappers and public APIs linked")
-        if require_mdns_interpose:
-            if mdns_mode != "ON":
-                raise SystemExit("mDNS interposition requires LAB_SRP_MDNS=ON")
-            required = {"otMdnsSetAutoEnableMode", "__wrap_otMdnsSetAutoEnableMode"}
-            if not required <= functions:
-                raise SystemExit(f"Expected mDNS interposition, missing {sorted(required - functions)}")
-            print("PASS  mDNS auto-enable wrapper and public API linked")
-    if require_follow:
-        # Older retained mDNS builds remain usable for the explicit-start
-        # controls. A follow trial needs the added CLI and socket safeguards.
-        required = {"infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
-                    "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released"}
-        if mdns_mode != "ON" or not required <= names:
-            raise SystemExit(f"Expected mDNS follow support, missing {sorted(required - names)}")
-        app = (build / "open_br_ping.bin").read_bytes()
-        if any(marker not in app for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d",
-                                                b"stops=%u released=%d")):
-            raise SystemExit("Missing mDNS follow command help or status in application")
-        print("PASS  mDNS follow command, status and socket checks linked")
-    if fast_nud == "ON":
-        print("Experimental RA reachable time enabled. Use an isolated LAN only.")
+    if missing := (server | binding | monitor) - names:
+        raise SystemExit(f"Missing service symbols: {sorted(missing)}")
+    if "ot::Srp::AdvertisingProxy::" not in nm or "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::" not in nm:
+        raise SystemExit("Missing SRP advertising proxy or DNS-SD discovery proxy")
+    if flags.get("LWIP_NETIF_LOOPBACK") != "1":
+        raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
+    verify_btmf(build, commands, names, p4=p4)
+    diag = cache.get("LAB_DIAG", "OFF").upper()
+    if diag not in ("ON", "OFF"):
+        raise SystemExit("Invalid LAB_DIAG setting")
+    verify_patched(build, commands, nm, names, diag == "ON")
+    verify_split_browse(build, commands, p4=p4)
+    # The linker resolves __real_ calls to the plain public API names.
+    # Require global code definitions, not data or local lookalikes.
+    setters = {"otSrpServerSetEnabled", "otSrpServerSetAutoEnableMode", "otMdnsSetAutoEnableMode"}
+    functions = set(re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+T[ \t]+(\w+)$", nm))
+    if missing := (setters | {"__wrap_" + name for name in setters}) - functions:
+        raise SystemExit(f"Expected SRP and mDNS interposition, missing {sorted(missing)}")
+    print("PASS  SRP server, native mDNS, discovery proxy, listener handoff and control wrappers linked")
+    elf_digest = verify_app_image(build, flags)
     if status_log is not None:
         pairs = verify_status(status_log, flags, elf_digest)
         print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and transport settings")
@@ -846,17 +651,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, nargs="?", default=Path("build-s3"))
     parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
-    parser.add_argument("--require-follow", action="store_true",
-                        help="require the opt-in SRP and mDNS recovery command and socket checks")
-    parser.add_argument("--require-srp-interpose", action="store_true",
-                        help="require both SRP control wrappers and their public OpenThread API functions")
-    parser.add_argument("--require-mdns-interpose", action="store_true",
-                        help="require native mDNS, the SRP and mDNS control wrappers and their public APIs")
     args = parser.parse_args(argv)
     try:
-        verify(args.build, args.status_log, require_follow=args.require_follow,
-               require_srp_interpose=args.require_srp_interpose,
-               require_mdns_interpose=args.require_mdns_interpose)
+        verify(args.build, args.status_log)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         parser.error(str(error))
 

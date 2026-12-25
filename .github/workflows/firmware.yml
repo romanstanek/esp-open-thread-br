@@ -42,19 +42,15 @@ jobs:
           key: espressif-${{ runner.os }}-9675f1c4-${{ matrix.target }}
       - name: Install the toolchain
         run: build-sdk/install.sh ${{ matrix.target }}
-      - name: Build and verify every profile
+      - name: Build and verify the factory, OTA and diagnostics images
         run: |
           . build-sdk/export.sh
           if [[ "${{ matrix.board }}" == p4 ]]; then
               tools/build-p4-usb.sh
-              tools/build-p4-usb.sh --btmf
               tools/build-p4-usb.sh --ota
+              tools/build-p4-usb.sh --diag
           else
               tools/build.sh "${{ matrix.board }}"
               tools/build.sh --ota "${{ matrix.board }}"
-              if [[ "${{ matrix.board }}" == c3 ]]; then
-                  tools/build.sh --mdns "${{ matrix.board }}"
-              else
-                  tools/build.sh --btmf "${{ matrix.board }}"
-              fi
+              tools/build.sh --diag "${{ matrix.board }}"
           fi

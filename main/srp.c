@@ -4,20 +4,15 @@
 
 #include "openthread/srp_server.h"
 #include "openthread/dnssd_server.h"
-#ifdef LAB_SRP_MDNS
 #include "srp_mdns.h"
-#endif
 
 #if !OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE || OPENTHREAD_CONFIG_DNSSD_SERVER_BIND_UNSPECIFIED_NETIF || \
     OPENTHREAD_CONFIG_DNS_UPSTREAM_QUERY_ENABLE
 #error "Keep the DNS-SD server on Thread and upstream DNS disabled"
 #endif
-#if OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE && !defined(LAB_SRP_MDNS)
-#error "Ethernet discovery requires the opt-in mDNS profile"
-#endif
 
 #if !defined(OPENTHREAD_CONFIG_SRP_SERVER_ENABLE) || !OPENTHREAD_CONFIG_SRP_SERVER_ENABLE
-#error "srp.c requires OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 (LAB_SRP=ON)"
+#error "srp.c requires OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1"
 #endif
 #if !OPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE
 #error "Lab SRP needs the upstream routing manager auto-enable API"
@@ -27,7 +22,6 @@
 static otInstance *owner;
 static uint16_t owner_port;
 
-#ifdef LAB_SRP_MDNS
 // Only compared, never dereferenced. Every withdrawal starts a new watch.
 static otInstance *follow_watch;
 
@@ -37,7 +31,6 @@ void lab_srp_external_enable(otInstance *ot)
 {
     if (ot == follow_watch) follow_watch = NULL;
 }
-#endif
 
 static void release_owner(void)
 {
@@ -94,26 +87,20 @@ static void external_control(otInstance *ot, bool takeover)
     // A repeated manual enable and an already-off auto mode are no-ops.
     // Check before the write, while a previous disable is still visible.
     if (!takeover && reconcile(ot)) return;
-#ifdef LAB_SRP_MDNS
     lab_srp_mdns_stop(ot);
-#endif
     release_owner();
 }
 
 void __wrap_otSrpServerSetEnabled(otInstance *ot, bool enabled)
 {
-#ifdef LAB_SRP_MDNS
     if (enabled) lab_srp_external_enable(ot);
-#endif
     external_control(ot, !enabled);
     __real_otSrpServerSetEnabled(ot, enabled);
 }
 
 void __wrap_otSrpServerSetAutoEnableMode(otInstance *ot, bool enabled)
 {
-#ifdef LAB_SRP_MDNS
     if (enabled) lab_srp_external_enable(ot);
-#endif
     external_control(ot, enabled);
     __real_otSrpServerSetAutoEnableMode(ot, enabled);
 }
@@ -133,11 +120,9 @@ bool lab_srp_start(otInstance *ot)
     if (!ot) return false;
     if (reconcile(ot)) return true;
     if (owner) return false;
-#ifdef LAB_SRP_MDNS
     // An external disable can precede the worker's next ownership check.
     // Close our orphaned publisher before a new server can mask the loss.
     lab_srp_mdns_stop(ot);
-#endif
     if (!lab_mode(ot)) return false;
     otSrpServerState s = otSrpServerGetState(ot);
     if (s != OT_SRP_SERVER_STATE_DISABLED) {
@@ -152,9 +137,7 @@ bool lab_srp_start(otInstance *ot)
 void lab_srp_stop(otInstance *ot)
 {
     if (!ot) return;
-#ifdef LAB_SRP_MDNS
     lab_srp_mdns_stop(ot); // Ethernet announcements never outlive the lab server
-#endif
     if (!reconcile(ot)) return;
     set_enabled(ot, false);
     release_owner();
@@ -185,7 +168,5 @@ void lab_srp_status(otInstance *ot)
     printf("dnssd_success=%u dnssd_srp=%u dnssd_name_error=%u dnssd_failure=%u\n",
            (unsigned)dns->mSuccessResponse, (unsigned)dns->mResolvedBySrp,
            (unsigned)dns->mNameErrorResponse, (unsigned)dns->mServerFailureResponse);
-#ifdef LAB_SRP_MDNS
     lab_srp_mdns_status(ot);
-#endif
 }

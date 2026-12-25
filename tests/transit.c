@@ -946,11 +946,7 @@ static void test_nd(void)
     assert(!memcmp(wire + 8, netif_ip6_addr(&eth, 0)->addr, 16));
 
     assert(!memcmp(ra->data + 8, (uint8_t[4]){0}, 4));
-#if LAB_FAST_NUD
-    assert(!memcmp(wire + 48, (uint8_t[]){0, 0, 0x13, 0x88}, 4));
-#else
     assert(!memcmp(wire + 48, (uint8_t[4]){0}, 4));
-#endif
 
     // Split inside the checksum field to exercise the real chained input path.
     struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
@@ -958,9 +954,6 @@ static void test_nd(void)
     assert(p && tail);
     pbuf_cat(p, tail);
     assert(pbuf_take(p, wire, sizeof(wire)) == ERR_OK);
-#if LAB_FAST_NUD
-    assert(!nd_receive(&eth, p)); // reflected local advertisement
-#endif
     struct nd_message *rx = nd_receive(&ot, p);
     assert(rx && rx->length == 16 && !memcmp(rx->data, wire + 40, 16));
     assert(!memcmp(rx->rx_destination, wire + 24, 16));
@@ -1737,10 +1730,8 @@ static void test_promotion_fifo(void)
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 
-#ifdef LAB_MLD
 #include "mld.h"
 
-#ifdef LAB_BBR
 #include "listener_snapshot.h"
 
 static void post_view(unsigned session, uint64_t seq, bool primary)
@@ -1788,7 +1779,6 @@ static void test_thread_view(struct lab_mld_snapshot *s)
     assert(s->thread_live && s->thread_groups == 1 && !sent);
     puts("PASS  TCP/IP listener view handles superseded snapshots, role loss, silence and failed delivery");
 }
-#endif
 
 static void test_mld_ingress(void)
 {
@@ -1821,9 +1811,7 @@ static void test_mld_ingress(void)
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
     assert(s.active && s.listeners == 1 && !s.querier && !s.queries);
-#ifdef LAB_BBR
     test_thread_view(&s);
-#endif
     pbuf_put_at(p, 50, report[50] ^ 1);
     assert(!lwip_hook_ip6_input(p, &eth));
     assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
@@ -1857,7 +1845,8 @@ static void test_mld_ingress(void)
     assert(pbuf_take(p, query, sizeof(query)) == ERR_OK);
     assert(!lwip_hook_ip6_input(p, &eth));
     lab_mld_control(&s);
-    assert(s.leaves == 1 && s.listeners == 1);
+    // A Done message ends the only unrestricted membership at once.
+    assert(s.leaves == 1 && !s.listeners);
     assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
     clock_ms += MLD_DEFAULT_MALI_MS;
     lab_mld_control(&s);
@@ -1870,22 +1859,18 @@ static void test_mld_ingress(void)
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
     assert(s.active && !s.rejected);
-#ifdef LAB_BBR
     unsigned old = lab_mld_session();
     post_view(old, 8, true);
-#endif
     s.action = LAB_MLD_STOP;
     lab_mld_control(&s);
     assert(!s.active);
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
-#ifdef LAB_BBR
     assert(lab_mld_session() != old && !s.thread_live && !s.thread_groups);
     assert(!lab_mld_post(old, NULL, 0));
     post_view(lab_mld_session(), 9, true);
     lab_mld_control(&s);
     assert(s.thread_live && s.thread_groups == 1);
-#endif
     assert(!lwip_hook_ip6_input(p, &eth));
     lab_link_down();
     lab_mld_control(&s);
@@ -1894,7 +1879,6 @@ static void test_mld_ingress(void)
     lab_disable();
     puts("PASS  passive MLD observes only Ethernet, preserves chained pbufs and resets on link loss");
 }
-#endif
 
 static unsigned peer_outputs;
 static err_t peer_reply(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
@@ -2528,9 +2512,7 @@ int main(void)
     }
     lab_bind(&eth, &ot);
     test_peer_trace();
-#ifdef LAB_MLD
     test_mld_ingress();
-#endif
     ip6_addr_t peer_addr, host_addr;
     assert(ip6addr_aton(peer_text, &peer_addr));
     assert(ip6addr_aton(host_text, &host_addr));

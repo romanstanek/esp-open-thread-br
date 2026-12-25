@@ -68,19 +68,17 @@ python3 tests/matter_prefix.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
-includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
+includes=(-I tests/lwip -I main -I "$ot/include" -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
-for suffix in "" -fast-nud -bbr -usb-recovery -esp-router; do
+for suffix in "" -usb-recovery -esp-router; do
     stack_flags=()
     if [[ $suffix == -esp-router ]]; then stack_flags=(-DESP_LWIP=1 -DLWIP_FORCE_ROUTER_FORWARDING=1); fi
-    flags=(-DLAB_MLD=1)
-    sources=(main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c)
-    if [[ $suffix == -fast-nud ]]; then flags+=(-DLAB_FAST_NUD=1); else flags+=(-DLAB_FAST_NUD=0); fi
-    if [[ $suffix == -usb-recovery ]]; then flags=(-DLAB_USB_RECOVERY=1 -DLAB_FAST_NUD=0); fi
-    if [[ $suffix == -bbr ]]; then
-        flags+=(-DLAB_BBR=1)
-        sources+=(main/listener_snapshot.c main/listener_exchange.c main/thread_listeners.c)
-    fi
+    # The transit tests drive the bench recorders. The syntax check above and
+    # the Matter and group tests compile the standard image's packet path.
+    flags=(-DLAB_DIAG=1)
+    sources=(main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c main/listener_snapshot.c
+             main/listener_exchange.c main/thread_listeners.c main/group.c tests/group_stubs.c tests/transit.c)
+    if [[ $suffix == -usb-recovery ]]; then flags+=(-DLAB_USB_RECOVERY=1); fi
     objects=()
     for src in "${sources[@]}"; do
         obj="build-host/${src##*/}.o"
@@ -109,7 +107,10 @@ python3 tests/p4_transport.py
 bash tests/lab-env.sh
 
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    "${includes[@]}" main/policy.c main/storage.c tests/infra.c -o build-host/test-infra
+    -DLAB_SRP_INTERPOSE=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 "${includes[@]}" \
+    main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c \
+    main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-infra
 build-host/test-infra | tee build-host/infra.log
 grep '^election_event ' build-host/infra.log | diff -u - <(cat <<'EVENTS'
 election_event at_ms=3070 event=promotion
@@ -125,41 +126,16 @@ election_event at_ms=104100 event=neighbor_seen
 election_event at_ms=113000 event=promotion
 EVENTS
 )
-# One warning per outage, even if the worker polls repeatedly.
-[[ $(grep -cFx 'Manual Ethernet address unavailable' build-host/infra.log) == 1 ]]
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    -DLAB_SRP=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
-    "${includes[@]}" main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c -o build-host/test-srp
-build-host/test-srp > build-host/srp.log
-grep -Fx 'srp state=running owned=1 port=53535 mode=unicast hosts=2 services=2' build-host/srp.log
-grep -Fx 'dnssd_success=15 dnssd_srp=12 dnssd_name_error=2 dnssd_failure=1' build-host/srp.log
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DLAB_SRP_INTERPOSE=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
-    -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
-    "${includes[@]}" main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c -o build-host/test-mdns-worker
-build-host/test-mdns-worker > build-host/mdns-worker.log
-grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
-grep -F 'PASS  explicit discovery follow waits' build-host/mdns-worker.log
-grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
-grep -F 'PASS  required mDNS withdraws' build-host/mdns-worker.log
-grep -F 'PASS  automatic discovery shares the running manager' build-host/mdns-worker.log
-grep -F 'PASS  live OMR replacement revokes discovery' build-host/mdns-worker.log
-grep -F 'PASS  automatic discovery loses both grants' build-host/mdns-worker.log
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    -DLAB_MLD=1 -DLAB_BBR=1 "${includes[@]}" main/policy.c main/storage.c tests/infra.c \
-    main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-bbr-worker
-build-host/test-bbr-worker > build-host/bbr-worker.log
-grep -F 'PASS  BBR worker' build-host/bbr-worker.log
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
-    -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
-    -DLAB_MLD=1 -DLAB_BBR=1 -DLAB_BTMF=1 "${includes[@]}" \
-    main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c \
-    main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-btmf-worker
-build-host/test-btmf-worker > build-host/btmf-worker.log
-grep -F 'PASS  manual BTMF' build-host/btmf-worker.log
-grep -F 'PASS  automatic BTMF' build-host/btmf-worker.log
-grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
+# One warning per outage, even if the worker polls repeatedly. Three tests lose the address once each.
+[[ $(grep -cFx 'Manual Ethernet address unavailable' build-host/infra.log) == 3 ]]
+grep -Fx 'srp state=running owned=1 port=53535 mode=unicast hosts=2 services=2' build-host/infra.log
+grep -Fx 'dnssd_success=15 dnssd_srp=12 dnssd_name_error=2 dnssd_failure=1' build-host/infra.log
+for line in 'PASS  mDNS worker' 'PASS  explicit discovery follow waits' 'PASS  manual discovery binds the live interface' \
+    'PASS  required mDNS withdraws' 'PASS  automatic discovery shares the running manager' \
+    'PASS  live OMR replacement revokes discovery' 'PASS  automatic discovery loses both grants' \
+    'PASS  BBR worker' 'PASS  manual BTMF' 'PASS  automatic BTMF' 'PASS  BTMF remains off'; do
+    grep -F "$line" build-host/infra.log
+done
 fi
 if [[ $mode == all || $mode == --ot-fast ]]; then
 tools/test-routing.sh

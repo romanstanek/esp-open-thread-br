@@ -70,26 +70,20 @@ void lab_bind(struct netif *eth, struct netif *thread);
 void lab_enable(void);
 void lab_disable(void);
 void lab_stats(void);
-#ifdef LAB_MLD
 // Called only on the TCP/IP thread. Observation never turns on forwarding.
 struct lab_mld_snapshot {
     enum { LAB_MLD_STATUS, LAB_MLD_START, LAB_MLD_STOP } action;
     bool active;
     bool querier, forwarding;
     unsigned listeners, packets, joins, leaves, full, queries, rejected;
-#ifdef LAB_BBR
     bool thread_live;
     unsigned thread_groups, applied, role_lost, aged_out, incomplete;
-#endif
 };
 void lab_mld_control(void *arg);
-#ifdef LAB_BBR
 // The infra task samples this token before acquiring the OpenThread lock.
 unsigned lab_mld_session(void);
 bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len);
 void lab_mld_service(void *arg); // TCP/IP task only
-#endif
-#endif
 
 // Per-counter snapshots. Reinjection still goes through normal IP checks.
 struct lab_hold_stats {

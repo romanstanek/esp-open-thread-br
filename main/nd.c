@@ -14,11 +14,6 @@ struct nd_message *nd_receive(struct netif *lan, struct pbuf *packet)
     if (pbuf_copy_partial(packet, h, sizeof(h), 0) != sizeof(h) ||
         h[0] >> 4 != 6 || h[6] != 58 || h[7] != 255 || h[41] != 0) return NULL;
 
-#if LAB_FAST_NUD
-    // OpenThread fingerprints its RA before we fill in Reachable Time.
-    // Never feed a reflected copy back as a different local router.
-    if (h[40] == 134 && !memcmp(h + 8, netif_ip6_addr(lan, 0)->addr, 16)) return NULL;
-#endif
 
     // A host still performing DAD may solicit routers from :: without
     // including a source link-layer address option.
@@ -85,15 +80,6 @@ static err_t send_nd(struct netif *lan, ip6_addr_t dst, const uint8_t *data, uin
     const ip6_addr_t *src = netif_ip6_addr(lan, 0);
     memcpy(p->payload, data, length);
     uint8_t *icmp = p->payload;
-#if LAB_FAST_NUD
-    // RFC 4861 Reachable Time applies to the whole receiving interface.
-    // Preserve an explicit value mirrored from a local router.
-    if (length >= 16 && icmp[0] == 134 && icmp[1] == 0 &&
-        !memcmp(icmp + 8, (uint8_t[4]){0}, 4)) {
-        uint32_t ms = lwip_htonl(5000);
-        memcpy(icmp + 8, &ms, sizeof(ms));
-    }
-#endif
     icmp[2] = icmp[3] = 0;
     uint16_t sum = ip6_chksum_pseudo(p, 58, length, src, &dst);
     memcpy(icmp + 2, &sum, 2);

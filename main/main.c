@@ -4,18 +4,10 @@
 #include "boot.h"
 #include "restore.h"
 #include "health.h"
-#ifdef LAB_SRP
 #include "srp.h"
-#ifdef LAB_SRP_MDNS
 #include "mdns_lwip.h"
 #include "srp_mdns.h"
 #define SRP_HELP " | srp on/off/status | srp mdns on/require/follow/off | mld on/off/status"
-#else
-#define SRP_HELP " | srp on/off/status"
-#endif
-#else
-#define SRP_HELP ""
-#endif
 #ifdef LAB_OTA
 #include "trial.h"
 #define OTA_HELP " | ota"
@@ -49,16 +41,19 @@
 #include "infra.h"
 #include "policy.h"
 
-#ifdef LAB_BTMF
 #include "btmf.h"
+#ifdef LAB_DIAG
 #include "echo_queue.h"
 #include "frag_timeouts.h"
+#define DIAG_HELP " | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER" \
+                  " | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end" \
+                  " | echoqueue | fragtimeouts"
+#else
+#define DIAG_HELP ""
+#endif
 #include "group.h"
 #include "group_tx.h"
-#define BTMF_HELP " | btmf on/off/status | echoqueue | fragtimeouts | group [standby] ADDRESS PORT [HOST]/off/status"
-#else
-#define BTMF_HELP ""
-#endif
+#define BTMF_HELP " | btmf on/off/status | group [standby] ADDRESS PORT [HOST]/off/status"
 
 #define TAG "open_br"
 
@@ -187,7 +182,7 @@ static uint16_t service_port(const char *text)
 
 static int lab_command(int argc, char **argv)
 {
-#ifdef LAB_BTMF
+#ifdef LAB_DIAG
     if (argc == 2 && !strcmp(argv[1], "fragtimeouts")) {
         lab_frag_timeout_print();
         return 0;
@@ -203,9 +198,6 @@ static int lab_command(int argc, char **argv)
         return 0;
     }
 #endif
-#ifdef LAB_SRP
-#ifdef LAB_SRP_MDNS
-#ifdef LAB_BTMF
     if (argc >= 3 && argc <= 6 && !strcmp(argv[1], "group")) {
         struct lab_group_request request = {0};
         if (argc >= 4) {
@@ -248,7 +240,6 @@ static int lab_command(int argc, char **argv)
         esp_openthread_lock_release();
         return ok ? 0 : 1;
     }
-#endif
     if (argc == 3 && !strcmp(argv[1], "mld")) {
         struct lab_mld_snapshot s = {0};
         bool start = !strcmp(argv[2], "on");
@@ -260,10 +251,8 @@ static int lab_command(int argc, char **argv)
                "querier=%d queries=%u rejected=%u\n",
                s.active, s.forwarding, s.listeners, s.packets, s.joins, s.leaves, s.full,
                s.querier, s.queries, s.rejected);
-#ifdef LAB_BBR
         printf("thread_mlr live=%d groups=%u applied=%u role_lost=%u aged_out=%u incomplete=%u\n",
                s.thread_live, s.thread_groups, s.applied, s.role_lost, s.aged_out, s.incomplete);
-#endif
         return start && !s.active;
     }
     if (argc == 4 && !strcmp(argv[1], "srp") && !strcmp(argv[2], "mdns")) {
@@ -283,7 +272,6 @@ static int lab_command(int argc, char **argv)
         esp_openthread_lock_release();
         return ok ? 0 : 1;
     }
-#endif
     if (argc == 3 && !strcmp(argv[1], "srp")) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
@@ -293,23 +281,18 @@ static int lab_command(int argc, char **argv)
             ok = (current == MANUAL || current == AUTO) && infra_srp_on(ot);
         }
         else if (!strcmp(argv[2], "off")) {
-#ifdef LAB_SRP_MDNS
             infra_mdns_off(ot);
-#endif
             lab_srp_stop(ot);
         }
         else if (strcmp(argv[2], "status")) ok = false;
         lab_srp_status(ot);
-#ifdef LAB_SRP_MDNS
         lab_mdns_lwip_status();
         printf("mdns_required=%d\n", infra_mdns_required(ot));
         infra_mdns_follow_status();
-#endif
         esp_openthread_lock_release();
-        if (!ok) puts("Use lab srp on/off/status. Start requires an active publication or ready routes in the mDNS profile, and an available server.");
+        if (!ok) puts("Use lab srp on/off/status. Start requires an active publication or ready routes, and an available server.");
         return ok ? 0 : 1;
     }
-#endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     if (argc == 3 && !strcmp(argv[1], "usb") && !strcmp(argv[2], "timing")) {
         lab_usb_timing(usb_boot_id);
@@ -330,6 +313,7 @@ static int lab_command(int argc, char **argv)
         return 0;
     }
 #endif
+#ifdef LAB_DIAG
     if ((argc == 4 || argc == 3) && !strcmp(argv[1], "returntrace")) {
         struct lab_return_trace t = {.start = argc == 4};
         if (t.start) {
@@ -400,6 +384,7 @@ static int lab_command(int argc, char **argv)
                     t.accepted, t.failed, (unsigned)t.conflict);
         return t.conflict ? 1 : 0;
     }
+#endif
     if (argc == 2 && !strcmp(argv[1], "rio")) {
         if (atomic_load(&mode) == AUTO && infra_rio_status()) return 0;
         puts("rio unavailable");
@@ -556,7 +541,7 @@ static int lab_command(int argc, char **argv)
         printf("p4_boot_id=%016" PRIx64 "\n", usb_boot_id);
 #endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | auto | stop | stats | status | rio | health | boot" DIAG_HELP SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (atomic_load(&mode) == AUTO) infra_status();
@@ -691,7 +676,7 @@ void app_main(void)
     // cleanup before a cancelled restore can expose IDLE to the console.
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_STOP, ethernet_stopped, NULL));
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | auto | stop | stats | status | rio | health | boot" DIAG_HELP SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

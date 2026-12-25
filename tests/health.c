@@ -807,11 +807,7 @@ static void test_buffer_and_child_boundaries(void)
     assert(strstr(out, "ot_children role=detached active=0 restoring=0 total=0 max=0 free=0 sleepy=0 queued_msgs=0\n") != NULL);
 }
 
-#ifdef LAB_BTMF
 #define OUTCOME_LOG(value) " echo32_attempts=" value
-#else
-#define OUTCOME_LOG(value) ""
-#endif
 
 static void test_echo(void)
 {
@@ -847,11 +843,9 @@ static void test_echo(void)
     observe(129, 1, 32, false);
     observe(128, 0, 8, false);
     observe(133, 0, 32, false);
-#ifdef LAB_BTMF
     lab_echo_outcome(NULL, 55, 'q');
     lab_echo_outcome(esp_openthread_get_instance(), 0xfffe, 'q');
     lab_echo_outcome(esp_openthread_get_instance(), 0, 'a');
-#endif
     assert(alarm_reads == 6);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
@@ -862,9 +856,7 @@ static void test_echo(void)
     for (unsigned i = 0; i < 17; i++) {
         ++alarm_ms;
         observe(128, 0, 32, false);
-#ifdef LAB_BTMF
         lab_echo_outcome(esp_openthread_get_instance(), i, "sapfq"[i % 5]);
-#endif
         if (i < 7)
             neighbor(i % 2 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED : OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED,
                      11 + (i + 1) / 2);
@@ -895,11 +887,7 @@ static int emit_soak_fixture(bool watch)
                 if (!n) neighbor(i == 1 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED :
                                  OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED, 10);
                 uint16_t seq = observe(128, 0, 32, false);
-#ifdef LAB_BTMF
                 lab_echo_outcome(esp_openthread_get_instance(), seq, 'q');
-#else
-                (void)seq;
-#endif
                 alarm_ms += 50;
                 if (i != 1 || n) observe(129, 0, 32, false);
             }

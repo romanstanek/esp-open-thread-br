@@ -16,9 +16,7 @@ struct nd_message {
             unsigned link_epoch, session;
             unsigned withdrawal; // explicit stop token, zero for ordinary TX
             unsigned route_epoch;
-#ifdef LAB_BTMF
             unsigned initial_ra; // manager generation awaiting local output
-#endif
         };
     };
     uint8_t data[];

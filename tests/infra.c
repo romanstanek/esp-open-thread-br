@@ -19,9 +19,7 @@ static int worker_puts(const char *line)
 #undef puts
 #include "../main/restore.c"
 #include "storage.h"
-#ifdef LAB_SRP
 #include <openthread/srp_server.h>
-#endif
 
 // Exercise locked worker transitions directly without restarting Ethernet.
 static otError infra_publish(otInstance *ot) { return publish_manual(ot, NULL); }
@@ -88,7 +86,6 @@ otInstance *esp_openthread_get_instance(void)
     if (lose_instance_in && !--lose_instance_in) return NULL;
     return (otInstance *)&net;
 }
-#ifdef LAB_SRP_MDNS
 // Exercise the real worker and SRP adapter. The UDP backend and native
 // binding have their own packet tests in tests/mdns_lwip.c.
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
@@ -153,8 +150,6 @@ void lab_mdns_lwip_poll(otInstance *ot)
     setup_address_changed = false;
     mdns_polls++;
 }
-#endif
-#ifdef LAB_BTMF
 // The real BTMF socket has separate packet tests. Here only the worker
 // knows when the routes change. A close takes one extra poll to complete.
 static bool btmf_active, btmf_closing, invalidate_on_btmf_start;
@@ -222,11 +217,8 @@ static bool initial_ra_ready(void)
     esp_openthread_lock_release();
     return ready;
 }
-#endif
-#ifdef LAB_BBR
 static bool defer_observation;
 static unsigned wakeups;
-#endif
 static unsigned fail_lock_in;
 static bool detach_in_prepare, rebind_in_prepare, renumber_in_prepare, up_in_prepare;
 bool esp_openthread_lock_acquire(unsigned timeout)
@@ -261,12 +253,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     }
     if (invalidate_on_inspect && fn == inspect) lab_invalidate(); // Thread changed during inspection
     if (fail_callback || (fail_inspect && fn == inspect) || (fail_apply && fn == apply)) return ERR_MEM;
-#ifdef LAB_BBR
     if (fn == consume_observation) {
         wakeups++;
         if (defer_observation) return ERR_OK;
     }
-#endif
     if (fn == apply && check_refresh) {
         // An election may race a routine policy refresh while OT is unlocked.
         assert(partition.qualified_router && lab_auto_ready());
@@ -286,7 +276,6 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         inject_identity_fault(after_apply);
         after_apply = IDENTITY_OK;
     }
-#ifdef LAB_SRP_MDNS
     if (fn == apply && change_omr_after_apply) {
         change_omr_after_apply = false;
         replace_omr = !replace_omr;
@@ -315,15 +304,12 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(follow.epoch == lab_discovery_epoch() && follow.state == FOLLOW_ACTIVE);
         esp_openthread_lock_release();
     }
-#endif
-#ifdef LAB_BTMF
     if (fn == apply && check_ra_before_relock) {
         // The manager can run after lwIP installs the pair, before
         // the routing worker reacquires the OT lock to confirm it.
         check_ra_before_relock = false;
         assert(lab_auto_ready() && !initial_ra_ready());
     }
-#endif
     if (fn == prepare && up_in_prepare) {
         up_in_prepare = false;
         infra_running = true;
@@ -405,7 +391,6 @@ struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 err_t nd_send(struct netif *n, const struct nd_message *msg)
 {
     assert(!locked || fast_output);
-#ifdef LAB_BTMF
     if (restart_in_send) {
         restart_in_send = false;
         assert(msg->initial_ra && esp_openthread_lock_acquire(portMAX_DELAY));
@@ -414,7 +399,6 @@ err_t nd_send(struct netif *n, const struct nd_message *msg)
         assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
         esp_openthread_lock_release();
     }
-#endif
     if (msg->withdrawal) {
         assert(!enabled && msg->withdrawal == atomic_load(&withdrawal_ra));
         if ((msg->withdrawal & RA_MASK) == RA_QUEUED) {
@@ -560,9 +544,7 @@ otError otBorderRoutingGetInfraIfInfo(otInstance *ot, uint32_t *idx, bool *runni
 }
 otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 {
-#ifdef LAB_SRP_MDNS
     if (fail_init) return OT_ERROR_FAILED;
-#endif
     manager_index = idx;
     infra_running = up;
     state = OT_BORDER_ROUTING_STATE_DISABLED;
@@ -573,10 +555,8 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
     assert(locked);
     if (on && fail_enable) return OT_ERROR_FAILED;
     if (!on && fail_disable) return OT_ERROR_FAILED;
-#ifdef LAB_BTMF
     // Match boards/first_ra.cmake before the manager's final withdrawal.
     if (!on && state == OT_BORDER_ROUTING_STATE_RUNNING) lab_initial_ra_reset(ot);
-#endif
     if (!on && emit_ra && state == OT_BORDER_ROUTING_STATE_RUNNING && !skip_ra) {
         // The pinned Stop() sends a single multicast invalidation, then
         // disables the manager even if the platform rejected the send.
@@ -630,7 +610,6 @@ otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
         disconnect_during_up = false;
         infra_disconnect(); // Ethernet task does not need the OT lock
     }
-#ifdef LAB_SRP_MDNS
     if (discovery_index) {
         assert(idx == discovery_index && idx == manager_index);
         assert(state == OT_BORDER_ROUTING_STATE_DISABLED && !infra_configured());
@@ -640,7 +619,6 @@ otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
         }
         discovery_up = up;
     }
-#endif
     infra_running = up;
     if (!up) downs++;
     return OT_ERROR_NONE;
@@ -660,9 +638,7 @@ otError otBorderRoutingGetFavoredOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
         return OT_ERROR_NONE;
     }
     otError result = otBorderRoutingGetOnLinkPrefix(ot, p);
-#ifdef LAB_SRP_MDNS
     if (replace_lan) p->mPrefix.mFields.m8[7]++;
-#endif
     return result;
 }
 otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
@@ -671,9 +647,7 @@ otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRou
     p->mLength = no_omr ? 0 : 64;
     memcpy(p->mPrefix.mFields.m8, thread_prefix, 8);
     if (final_ra == FINAL_RENUMBER) p->mPrefix.mFields.m8[7]++;
-#ifdef LAB_SRP_MDNS
     if (replace_omr) p->mPrefix.mFields.m8[7]++;
-#endif
     return OT_ERROR_NONE;
 }
 
@@ -806,12 +780,10 @@ static void manual_start_tests(void)
 
 static void manual_tests(void)
 {
-#ifdef LAB_SRP
     extern void test_srp(otInstance *);
     otInstance *instance = (otInstance *)&net; // opaque token for the fake OT API
     test_srp(instance);
     assert(!infra_srp_on(instance));
-#endif
     assert(!infra_reverse_on(NULL));
     infra_disconnect(); // no worker or queue yet
     manual_start_tests();
@@ -864,18 +836,14 @@ static void manual_tests(void)
     assert(infra_service_on(NULL, SERVICE_UDP, 5683) && !lab_reverse_enabled());
     assert(infra_reverse_on(NULL) && lab_reverse_enabled());
     assert(lab_service_enabled(NULL, NULL));
-#ifdef LAB_SRP
     assert(infra_srp_on(instance));
-#endif
     dataset.mTlvs[0]++;
     assert(!infra_service_on(NULL, SERVICE_TCP, 8080));
     assert(!lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
     assert(!infra_service_reports_on(NULL) && !lab_service_reports_enabled());
     assert(!infra_reverse_on(NULL) && !lab_reverse_enabled());
-#ifdef LAB_SRP
     assert(!infra_srp_on(instance)); // changed dataset before callback
     assert(otSrpServerGetState(instance) == OT_SRP_SERVER_STATE_DISABLED);
-#endif
     dataset.mTlvs[0]--;
     assert(infra_reverse_on(NULL));
     lab_reverse_off();
@@ -942,15 +910,10 @@ static void manual_tests(void)
     assert(!lab_service_enabled(NULL, NULL));
     assert(assigned && !lab_reverse_enabled());
     assert(infra_reverse_on(NULL));
-#ifdef LAB_SRP
     assert(infra_srp_on(instance));
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, instance);
     assert(otSrpServerGetState(instance) == OT_SRP_SERVER_STATE_DISABLED);
-#else
-    role = OT_DEVICE_ROLE_ROUTER;
-    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
-#endif
     assert(!lab_reverse_enabled());
     assert(!enabled && !mesh_added && !route_added && registrations == 2);
     fail_callback = true;
@@ -1086,10 +1049,8 @@ static void manual_tests(void)
     assert(!enabled && !assigned && !mesh_added && !route_added);
     step(3512);
     puts("PASS  manual worker survives missing lock or instance during duplicate cancellation");
-#ifdef LAB_SRP_MDNS
     assert(!start_discovery(instance));
     assert(infra_publish(instance) == OT_ERROR_NONE);
-#ifdef LAB_BTMF
     assert(!start_btmf(instance)); // no Ethernet address yet
     unsigned reads = dataset_reads;
     step(3600);
@@ -1111,15 +1072,12 @@ static void manual_tests(void)
     step(3800);
     assert(!btmf_active && !start_btmf(instance));
     fail_manual_add = false;
-#endif
     assert(!start_discovery(instance)); // SRP is opt-in
     assert(infra_srp_on(instance) && !start_discovery(instance)); // gateway pending
     unsigned polls = mdns_polls;
     assert(step(4000) == 100 && mdns_polls == polls + 1);
-#ifdef LAB_BTMF
     assert(!lab_btmf_busy() && btmf_starts == 2);
     puts("PASS  manual BTMF requires a ready gateway and does not restart on address recovery");
-#endif
     fail_init = true;
     assert(!start_discovery(instance) && !mdns_active && !discovery_index);
     fail_init = false;
@@ -1179,7 +1137,6 @@ static void manual_tests(void)
     assert(!enabled && !lab_srp_owned(instance));
     step(4500);
     puts("PASS  mDNS worker checks gateway readiness, disconnect during bind and dataset replacement");
-#endif
 }
 static otError reject_restore(otInstance *ot)
 {
@@ -1187,7 +1144,6 @@ static otError reject_restore(otInstance *ot)
     return OT_ERROR_INVALID_STATE;
 }
 
-#ifdef LAB_SRP_MDNS
 #ifdef LAB_SRP_INTERPOSE
 // The host fake exports __real_ symbols. Exercise the CLI wrappers directly.
 void __wrap_otSrpServerSetEnabled(otInstance *, bool);
@@ -1575,9 +1531,7 @@ static void delayed_socket_failure_tests(otInstance *ot)
     }
     puts("PASS  delayed mDNS stop withdraws required and follow servers only, without inheriting ownership");
 }
-#endif
 
-#ifdef LAB_BTMF
 static void auto_btmf_tests(otInstance *instance)
 {
     assert(!lab_srp_owned(instance) && !mdns_active && lab_auto_ready());
@@ -1617,7 +1571,6 @@ static void auto_btmf_tests(otInstance *instance)
     assert(group_drains == btmf_polls);
     puts("PASS  automatic BTMF polls without SRP and closes on OMR replacement or withdrawal");
 }
-#endif
 
 // Exercise the real restore task and manager together. Drop the role
 // once during driver startup and once during the TCP/IP callback.
@@ -1742,12 +1695,10 @@ static void auto_tests(void)
     puts("PASS  startup rechecks Ethernet and OpenThread interface binding before activation");
     net.num++; // Ethernet stopped after failed restore, then restarted.
     assert(manager_index != netif_get_index(&net));
-#ifdef LAB_SRP_MDNS
     fail_init = true;
     assert(infra_start(start) == OT_ERROR_FAILED);
     assert(index_lan == manager_index && !armed && !enabled);
     fail_init = false;
-#endif
     boot_dataset = dataset;
     restore_state = WAITING;
     detach_in_prepare = true;
@@ -1761,13 +1712,9 @@ static void auto_tests(void)
     neighbor = true;
     step(0);
     step(2999);
-#ifdef LAB_SRP_MDNS
     otInstance *instance = esp_openthread_get_instance();
     assert(!infra_srp_on(instance) && !start_discovery(instance));
-#ifdef LAB_BTMF
     assert(!start_btmf(instance)); // partition still qualifying
-#endif
-#endif
     assert(weight == 65);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
     fail_enable = true;
@@ -1783,13 +1730,9 @@ static void auto_tests(void)
     step(3000);
     assert(lab_route(thread_prefix) == OTHER);
     assert(!lab_auto_ready() && !partition.qualified_router && weight == 65);
-#ifdef LAB_SRP_MDNS
     assert(state == OT_BORDER_ROUTING_STATE_RUNNING);
     assert(!infra_srp_on(instance) && !start_discovery(instance));
-#ifdef LAB_BTMF
     assert(!start_btmf(instance)); // running manager alone is insufficient
-#endif
-#endif
     fail_address = false;
     // First-install lock and instance failures have their own recovery
     // timeline in missed_post_apply_tests().
@@ -1809,14 +1752,10 @@ static void auto_tests(void)
     weight = 65;
     step(3003);
     assert(weight == 66);
-#ifdef LAB_SRP_MDNS
     auto_discovery_tests(instance);
     delayed_socket_failure_tests(instance);
     follow_tests(instance);
-#endif
-#ifdef LAB_BTMF
     auto_btmf_tests(instance);
-#endif
     // A lost withdrawal must close the old forwarding policy immediately.
     unsigned old_session = lab_generation();
     fail_apply = fail_state = true;
@@ -1834,17 +1773,13 @@ static void auto_tests(void)
     step(3040);
     assert(atomic_load(&apply_failures) == baseline_failures + 2);
     assert(lab_route(thread_prefix) == THREAD);
-#ifdef LAB_SRP_MDNS
     assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
-#endif
     fail_apply = true;
     for (int i = 0; i < 5; i++) {
         step(3050 + i);
         assert(lab_route(thread_prefix) == OTHER);
         assert(!partition.qualified_router && weight == 65);
-#ifdef LAB_SRP_MDNS
         assert(!mdns_active && !lab_srp_owned(instance));
-#endif
         if (i >= 2) assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
     }
     fail_apply = false;
@@ -1855,9 +1790,7 @@ static void auto_tests(void)
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
     step(3070);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
-#ifdef LAB_SRP_MDNS
     assert(!mdns_active && !lab_srp_owned(instance));
-#endif
     puts("PASS  repeated apply failures suspend the manager until lwIP recovers");
     puts("PASS  missed route updates invalidate stale policy until fresh installation");
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
@@ -1875,10 +1808,8 @@ static void auto_tests(void)
     item = (struct pending_nd){lab_generation(), nd_receive(&net, NULL)};
     worker_step(item, &poll);
     assert(atomic_load(&received) == 1);
-#ifdef LAB_BTMF
     assert(start_btmf(instance));
     unsigned starts_before_election = btmf_starts;
-#endif
     role = OT_DEVICE_ROLE_LEADER;
     id++;
     child = true;
@@ -1896,9 +1827,7 @@ static void auto_tests(void)
     unsigned hold = token;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
     assert(partition.election_until_ms == deadline && token == hold && token != handled);
-#ifdef LAB_BTMF
     assert(!btmf_active && !start_btmf(instance));
-#endif
     no_omr = true;
     step(3150);
     assert(lab_route(thread_prefix) == OTHER && token != handled);
@@ -1929,10 +1858,8 @@ static void auto_tests(void)
     puts("PASS  election release requires simultaneous neighbor and route recovery");
     foreign = false;
     assert(step(3300) == 500);
-#ifdef LAB_BTMF
     assert(!lab_btmf_busy() && btmf_starts == starts_before_election);
     puts("PASS  BTMF remains off after partition promotion and route recovery");
-#endif
     // An early wake followed by a slow apply crosses the retry time.
     // Resample once, then back off if a foreign query blocks the batch.
     apply_delay_ms = 2;
@@ -2017,10 +1944,8 @@ static void auto_tests(void)
     step(7000);
     assert(!rx->count && atomic_load(&received) == 1);
     assert(current.up && role == OT_DEVICE_ROLE_LEADER && lab_route(thread_prefix) == THREAD);
-#ifdef LAB_SRP_MDNS
     begin_follow(instance, 7050);
     replace_omr = false;
-#endif
     // Event first, with carrier already back and no queued traffic.
     infra_disconnect();
     fail_down = true;
@@ -2037,9 +1962,7 @@ static void auto_tests(void)
     assert(rx->count == 1);
     step(8100);
     assert(current.up && lab_route(thread_prefix) == THREAD && atomic_load(&received) == 2);
-#ifdef LAB_SRP_MDNS
     assert(follow.state == FOLLOW_OFF && !lab_srp_owned(instance) && !mdns_active);
-#endif
     puts("PASS  polled carrier loss fences queued ND and retries a failed down edge");
     old_epoch = lab_link_epoch();
     defer_transmit = true;
@@ -2096,9 +2019,7 @@ static void auto_tests(void)
     xpan.m8[0]++;
     assert(!infra_matches_session(NULL, &dataset));
     xpan.m8[0]--;
-#ifdef LAB_SRP_MDNS
     assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
-#endif
     // A rejected manager shutdown is not proof that Ethernet went
     // down. A later physical outage must invalidate queued traffic too.
     old_epoch = lab_link_epoch();
@@ -2107,19 +2028,13 @@ static void auto_tests(void)
     defer_transmit = false;
     dataset.mTlvs[0]++;
     assert(!infra_matches_session(NULL, &dataset));
-#ifdef LAB_SRP_MDNS
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, instance);
-#else
-    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
-#endif
     assert(weight == 65);
     fail_down = true;
     step(11400);
-#ifdef LAB_SRP_MDNS
     assert(!mdns_active && !lab_srp_owned(instance));
     assert(!infra_srp_on(instance) && !start_discovery(instance));
     puts("PASS  automatic discovery loses both grants on apply failure and dataset replacement");
-#endif
     assert(atomic_load(&link_lost) && lab_link_epoch() == old_epoch);
     net.flags &= ~NETIF_FLAG_LINK_UP;
     step(11410);
@@ -2420,7 +2335,6 @@ static void route_repair_tests(void)
     step(now + 1000);
     assert(registrations == expected);
 
-#ifdef LAB_SRP_MDNS
     // The OT lock is released around apply(). A change halfway through
     // the grace period or on the due sample can reverse by the next poll
     // without ever changing the installed epoch.
@@ -2448,7 +2362,6 @@ static void route_repair_tests(void)
         step(now + 1000);
         assert(lab_discovery_epoch() == epoch && registrations == expected);
     }
-#endif
 
     // Even a promotion and demotion between worker samples must disarm.
     sample_preference(OT_ROUTE_PREFERENCE_LOW);
@@ -3030,7 +2943,6 @@ static void delayed_rio_tests(void)
     transmit(delayed_tx);
     delayed_tx = NULL;
     assert(atomic_load(&sent) == outputs && atomic_load(&rio64_failed) == failures + 1);
-#ifdef LAB_SRP_MDNS
     // A direct A -> B -> A replacement keeps the session and link too.
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
@@ -3043,7 +2955,6 @@ static void delayed_rio_tests(void)
     transmit(delayed_tx);
     delayed_tx = NULL;
     assert(atomic_load(&sent) == outputs && atomic_load(&rio64_failed) == failures + 2);
-#endif
     assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
     assert(atomic_load(&sent) == outputs + 1);
     // Hold an automatic withdrawal past a successful positive refresh.
@@ -3147,11 +3058,9 @@ static void silent_identity_tests(void)
             start_for_stop();
             unsigned epoch = lab_link_epoch(), generation = lab_generation();
             assert(partition.qualified_router && weight == 66);
-#ifdef LAB_SRP_MDNS
             esp_openthread_lock_acquire(portMAX_DELAY);
             assert(infra_srp_on(ot) && infra_mdns_follow(ot));
             esp_openthread_lock_release();
-#endif
             if (late) after_apply = faults[i];
             else inject_identity_fault(faults[i]);
             step(now + 1);
@@ -3160,9 +3069,7 @@ static void silent_identity_tests(void)
             assert(!enabled && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
             assert(!partition.qualified_router && weight == 65);
             assert(lab_generation() != generation && lab_link_epoch() == epoch);
-#ifdef LAB_SRP_MDNS
             assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
-#endif
             if (!transient) {
                 // Restoring the original bytes must not resurrect the old request.
                 inject_identity_fault(faults[i]);
@@ -3231,7 +3138,6 @@ static void silent_identity_tests(void)
             assert(!armed && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
         }
     }
-#ifdef LAB_SRP_MDNS
     start_for_stop();
     begin_follow(ot, now + 1);
     inject_identity_fault(CHANGE_TLVS);
@@ -3241,7 +3147,6 @@ static void silent_identity_tests(void)
     replace_omr = false;
     step(now + 100);
     assert(!mdns_active && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
-#endif
     // A transient dataset read failure on an OT_CHANGED_ACTIVE_DATASET callback
     // pauses routing and recovers after fresh qualification once readable.
     start_for_stop();
@@ -3563,7 +3468,6 @@ static void rio_report_tests(void)
     puts("PASS  RIO timing binds first successful multicast dispatch to the active OMR installation");
 }
 
-#ifdef LAB_BTMF
 static void initial_ra_output_tests(void)
 {
     otInstance *ot = esp_openthread_get_instance();
@@ -3830,7 +3734,6 @@ static void initial_ra_tests(void)
     }
     puts("PASS  initial RA requires a live neighbor and confirmed routes on routers and leaders");
 }
-#endif
 
 static void repeated_link_restart_test(void)
 {
@@ -4150,7 +4053,6 @@ static void storage_tests(void)
     default_error = ESP_OK;
 }
 
-#ifdef LAB_BBR
 static unsigned session, captures, services, reads;
 static uint8_t last_flags;
 static otBackboneRouterState bbr_role;
@@ -4230,7 +4132,6 @@ static void test_bbr_worker(void)
     now = 0;
     puts("PASS  BBR worker releases OT lock, coalesces wakeups and polls after lock or queue failure");
 }
-#endif
 
 int main(void)
 {
@@ -4238,9 +4139,7 @@ int main(void)
     assert(worker_wait_ticks(1) == 1 && worker_wait_ticks(9) == 1);
     assert(worker_wait_ticks(10) == 1 && worker_wait_ticks(210) == 21);
     puts("PASS  100 Hz worker blocks for sub-tick waits and preserves immediate retries");
-#ifdef LAB_BBR
     test_bbr_worker();
-#endif
     storage_tests();
     const char *failed;
     default_error = ESP_ERR_NVS_NO_FREE_PAGES;
@@ -4290,9 +4189,7 @@ int main(void)
     reconnect_backoff_test();
     empty_link_restart_test();
     rio_report_tests();
-#ifdef LAB_BTMF
     initial_ra_tests();
-#endif
     stop_rio_tests();
     nd_destination_tests();
     partition_weight_test();

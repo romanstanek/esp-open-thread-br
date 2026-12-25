@@ -1,5 +1,5 @@
 # Opt-in OTA profile, applied after sdkconfig.defaults and the board profile
-# by either build script with --ota (CMake -DLAB_OTA=ON). See docs/ota-rollback.md.
+# by either build script with --ota (CMake -DLAB_OTA=ON). See docs/operating.md.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-ota.csv"
 # Keep bootloader identity stable across independently timed OTA builds.
 CONFIG_BOOTLOADER_COMPILE_TIME_DATE=n
