@@ -222,7 +222,7 @@ block prints `mac_counters=unavailable`.
   A change can involve unrelated frames during the interval. Neither
   counter identifies a particular packet. Fleet replay checks the two
   fields against the selected ELF and preserves older logs without them.
-  Allow at least 1,084 bytes including CRLF for a full counter line.
+  Allow at least 1,536 bytes including CRLF for a full counter line.
   A radio can discard corrupt frames before the host sees them.
 
 ### Receive errors across failover
@@ -322,6 +322,43 @@ These counts include unrelated unicast echoes of the same size.
 Processing errors can prevent callbacks and late packets can cross
 sample boundaries. Use a packet capture to locate an individual loss.
 
+#### Local echo reply outcomes
+
+BTMF builds generate an instrumented copy of the pinned OpenThread
+ICMP handler in the build directory. The SDK stays unchanged. For
+each validated unicast code-zero echo request with 32 payload bytes,
+the handler records its result before returning to the dispatcher.
+The 52-byte history stays under the OpenThread lock. Health copies
+it under that lock and prints it after release.
+
+Keep both fields after `router_log`. The cumulative `echo32_attempts`
+counts matching requests. `echo32_outcomes` is `-` when empty, otherwise
+it holds the last 16 entries, oldest first. Each entry contains four
+lowercase hex digits for the sequence followed by one result letter.
+
+| Letter | Local result |
+| --- | --- |
+| s | Automatic reply skipped |
+| a | Reply allocation failed |
+| p | Reply preparation failed |
+| f | IPv6 submission returned an error |
+| q | IPv6 accepted the reply into its local queue |
+
+A queued reply can still fail on the radio. The history contains no
+peer identity. The timeout report correlates sequences across the
+affected and following poll with boot continuity checks. Duplicate
+matches or contradictory callbacks make `reply_submission` ambiguous.
+Missing coverage or legacy images leave it unknown. Preparation and
+submission errors bypass the normal request callback. For those cases
+the report requires the entire interval in order and successful
+neighboring probes. A confirmed local failure or skipped reply rules
+out a retry match for that probe. Raw interval expiration counts remain
+available.
+
+Run `python3 -B tests/timed_fleet.py --local-builds` to check the four
+incremental BTMF images and replay a synthetic 48-hour trace. This
+exercise does not qualify a clean build or a physical endurance run.
+
 #### Router neighbor history
 
 The FTD host registers one OpenThread neighbor table callback under
@@ -333,7 +370,7 @@ the update. Health copies the ring under the same lock and formats it
 after release. These records do not capture link quality or next hops.
 
 Keep the complete `ot_counters` line, including `router_events` and
-`router_log` between `reply_ms` and `sample_s`. Allow at least 1,280
+`router_log` between `reply_ms` and `sample_s`. Allow at least 1,536
 bytes for this line. The unsigned event count starts at zero. The log
 is `-` when empty. Otherwise it concatenates up to eight entries in
 arrival order. Each entry has a sign (`+` for addition or `-` for removal),
@@ -970,10 +1007,17 @@ millisecond timestamps and eight IP success deltas. Both had zero
 IP errors and zero direct retry expirations. The dispatcher still
 reported the received request in each case. With a radio drop of the
 reply, the same callback gap occurred alongside a direct expiration
-and a TX error on B. All 2,400 intervals retained 40 wired replies
-and ten first-leg replies each. A physical distinction between a
-skipped reply and a failed allocation needs evidence inside the
-responder. Neither physical soak captured it.
+and a TX error on B.
+
+The simulator also compiles the BTMF generator output and checks its
+record against the observed handler stages. In 200 trials per fault it
+substitutes an error at the header append or IPv6 submission call site.
+These injections skip the respective call, so they test the error paths
+without exercising a failure inside the callee or transferring ownership
+to IPv6. Both callbacks were missing, yet the receiver recorded `p` or
+`f`. A dropped request left no entry. A dropped reply left `q`.
+All 2,800 simulated intervals retained 40 wired replies and ten
+first-leg replies each. Neither physical soak captured these outcomes.
 
 ### P4 USB transport during endurance
 

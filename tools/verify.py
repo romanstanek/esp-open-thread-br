@@ -210,17 +210,51 @@ def verify_spinel_adapter(build, database, board):
 
 
 SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
+ECHO_REPLY_SHA256 = "5d0f2cc451ced9a0d6c87ba2ed62d95b01df88958c4336a9996509d636feb591"
 FIRST_RA_SHA256 = "c22ccb3cfc4d2f2811ac7ed06162b4f8319c641c64ea80f185f5791772e427d7"
 PRIOR_RA_MODULE = "618173c85b914dceac753cf449d321ed3bf49e30e09fa7f9f75170bacc2491d7"
 PRIOR_RA_SHA256 = "1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0"
 
 
-def first_ra_project(root):
+def _btmf_project_uses(root, module):
     # Historical fleets retain their own source checkout. Never infer the
     # policy from the presence of an output that could itself be missing.
     project = root / "boards/btmf.cmake"
-    return (root == Path(__file__).resolve().parents[1] or (root / "boards/first_ra.cmake").is_file()
-            or (project.is_file() and "first_ra.cmake" in project.read_text()))
+    return (root == Path(__file__).resolve().parents[1] or (root / "boards" / module).is_file()
+            or (project.is_file() and module in project.read_text()))
+
+
+def first_ra_project(root):
+    return _btmf_project_uses(root, "first_ra.cmake")
+
+
+def echo_reply_project(root):
+    return _btmf_project_uses(root, "echo_reply.cmake")
+
+
+def verify_echo_reply(build, database, nm, btmf):
+    generated = build.resolve() / "echo_reply.cpp"
+    test_units = {"test_echo_reply.cpp", "nexus_reply.cpp", "echo_metrics.cpp"}
+    sources = list(compilation_sources(database, test_units | {generated.name, "icmp6.cpp"}))
+    if any(source.name in test_units for source in sources) or re.search(
+            r"\b(?:intervalReply\b|IntervalReply::|lab_test_echo_\w+)", nm):
+        raise SystemExit("Unexpected Nexus echo test code in firmware")
+    hook = re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+lab_echo_outcome$", nm)
+    detected = hook or any(source.name == generated.name for source in sources)
+    if not btmf:
+        if detected:
+            raise SystemExit("Unexpected echo reply hook in non-BTMF image")
+        return
+    if not detected and not echo_reply_project(generated.parent.parent):
+        return
+    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
+            or generated.is_symlink() or not generated.is_file()):
+        raise SystemExit("Expected only this build's echo reply source exactly once")
+    if hashlib.sha256(generated.read_bytes()).hexdigest() != ECHO_REPLY_SHA256:
+        raise SystemExit("Unexpected echo reply source digest")
+    if hook != ["T"]:
+        raise SystemExit("Expected global lab_echo_outcome function")
+    print("PASS  Echo reply outcome hook linked")
 
 
 def verify_first_ra(build, database, nm, btmf):
@@ -560,6 +594,7 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         raise SystemExit("Unexpected BBR observation in non-BBR image")
     verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4, fleet_root=fleet_root)
     verify_first_ra(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
+    verify_echo_reply(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")

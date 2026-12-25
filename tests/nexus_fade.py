@@ -19,6 +19,15 @@ def instrument(build, temp, commands, suffix, digest, changes):
     data = source.read_bytes()
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"unexpected OpenThread source {suffix}")
+    if suffix == "/core/net/icmp6.cpp":
+        # Exercise the firmware generator before adding the independent
+        # test probes and allocator fault in this disposable target.
+        script = temp / "generate.cmake"
+        script.write_text('include("${MODULE}")\nopenbr_echo_reply("${INPUT}" "${OUTPUT}")\n')
+        generated = temp / "echo_reply.cpp"
+        subprocess.run(["cmake", f"-DMODULE={HERE.parent}/boards/echo_reply.cmake", f"-DINPUT={source}",
+                        f"-DOUTPUT={generated}", "-P", script], check=True)
+        data = generated.read_bytes()
     code = data.decode().replace('#include "instance/instance.hpp"',
                                  '#include "instance/instance.hpp"\n#include "nexus_reply.hpp"')
     for old, new in changes:
@@ -34,10 +43,11 @@ def instrument(build, temp, commands, suffix, digest, changes):
 
 
 def instrument_reply(build, temp, commands):
-    """Observe IPv6 submission. Fail only the targeted receiver's reply buffer allocation."""
+    """Observe IPv6 submission. Inject failures only for the targeted reply."""
     changes = (
-        ("    OT_UNUSED_VARIABLE(aRequestHeader);",
-         """    Error allocation;
+        ("    char outcome = 's';",
+         """    char outcome = 's';
+    Error allocation;
     const bool watched = intervalReply.Match(&GetInstance(), aRequestHeader.GetSequence());
     if (watched) ++intervalReply.entered;"""),
         ("    if (Get<Ip6>().NewMessage(replyMessage) != kErrorNone)\n    {",
@@ -51,11 +61,15 @@ def instrument_reply(build, temp, commands):
     if (allocation != kErrorNone)
     {
         if (watched) ++intervalReply.failures;"""),
+        ("error = replyMessage->AppendBytes(&replyHeader, Header::kDataFieldOffset)",
+         "error = watched && intervalReply.fault == 7 ? kErrorNoBufs : "
+         "replyMessage->AppendBytes(&replyHeader, Header::kDataFieldOffset)"),
         ("    SuccessOrExit(error = Get<Ip6>().SendDatagram(replyMessage.PassOwnership(), replyMessageInfo, kProtoIcmp6));",
-         """    error = Get<Ip6>().SendDatagram(replyMessage.PassOwnership(), replyMessageInfo, kProtoIcmp6);
+         """    error = watched && intervalReply.fault == 8 ? kErrorNoRoute :
+            Get<Ip6>().SendDatagram(replyMessage.PassOwnership(), replyMessageInfo, kProtoIcmp6);
     if (watched)
     {
-        ++intervalReply.submitted;
+        if (intervalReply.fault != 8) ++intervalReply.submitted;
         if (error == kErrorNone) ++intervalReply.accepted;
     }
     SuccessOrExit(error);"""))
@@ -94,7 +108,16 @@ def compile_trial(build, temp, *, interval=False):
     if interval:
         pos = link.index(temp / "trial.o")
         link[pos:pos] = instrument_reply(build, temp, commands)
-        code = '#include "nexus_reply.hpp"\n' + code
+        code = '''#include "nexus_reply.hpp"
+extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcome)
+{
+    if (intervalReply.Match(instance, seq))
+    {
+        VerifyOrQuit(!intervalReply.outcome);
+        intervalReply.outcome = outcome;
+    }
+}
+''' + code
         marker = "    for (unsigned round = 0; round < 10; ++round)"
         patches = (patches[0], (marker, '#include "nexus_interval.inc"\n' + marker, 1))
     for old, new, count in patches:

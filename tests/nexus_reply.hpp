@@ -7,7 +7,9 @@ struct IntervalReply
 {
     otInstance *receiver = nullptr;
     uint16_t sequence = 0;
-    bool inject = false, allocating = false;
+    char outcome = 0;
+    unsigned fault = 0;
+    bool allocating = false;
     unsigned entered = 0, allocations = 0, failures = 0, submitted = 0, accepted = 0;
     unsigned denied = 0;
 
@@ -18,7 +20,7 @@ struct IntervalReply
 
     bool Deny(otInstance *instance)
     {
-        if (!inject || !allocating || receiver != instance) return false;
+        if (fault != 6 || !allocating || receiver != instance) return false;
         ++denied;
         return true;
     }

@@ -5,7 +5,8 @@ from io import BytesIO, TextIOWrapper
 import json
 from pathlib import Path
 
-from endurance import ECHO, ECHO_DEPTH, ECHO_TIMES, HISTORY, ROUTER_DEPTH, echo_marker, interval_delta, snapshots
+from endurance import (ECHO, ECHO_DEPTH, ECHO_TIMES, HISTORY, ROUTER_DEPTH, echo_marker, echo_outcome_layout,
+                       interval_delta, snapshots)
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import boot_identity
@@ -13,6 +14,8 @@ from soak_probes import mesh_echo
 from soak_report import MODES, report, require
 
 DIRECTIONS = {"m": ("mp10", "p4"), "p": ("p4", "mp10")}
+SUBMISSION = {"s": "skipped", "a": "allocation_failed", "p": "preparation_failed",
+              "f": "submission_failed", "q": "queued"}
 
 
 def sequences(raw, rounds, missed):
@@ -172,12 +175,17 @@ def gap_candidate(loss, sender, receiver, incoming, outgoing):
     return None
 
 
-def retry_evidence(loss, boot, sender, receiver, gap):
+def retry_evidence(loss, boot, sender, receiver, gap, outcome="unknown"):
     """Compare interval-wide retry exhaustion with an isolated callback gap."""
     retries = {}
     for board in (sender, receiver):
         delta = loss["interval_mac"][board]
         retries[board] = delta["mac_direct_exp"] if boot[board] and delta is not None else None
+    # A local handler error proves the request reached the destination
+    # even when OT skipped the receive callback on that error path.
+    # A skipped or failed reply cannot explain a radio retry either.
+    if outcome in ("skipped", "allocation_failed", "preparation_failed", "submission_failed"):
+        return retries, None
     if gap is not None:
         expired = sender if gap == "request" else receiver
         if all(v == int(board == expired) for board, v in retries.items()):
@@ -214,6 +222,58 @@ def peer_events(rows, index, peer, max_gap):
             for item, tick in zip(entries, ticks) if int(item[1:3], 16) == peer]
 
 
+def submission(rows, boot, i, per_sample, seq, incoming, outgoing, *, adjacent_success):
+    """Classify one receiver's local IPv6 submission, never radio delivery."""
+    index = i // per_sample
+    if not boot or seq is None or index + 2 >= len(rows):
+        return "unknown"
+    attempts = []
+    for poll in (index, index + 1):
+        before, after = rows[poll:poll+2]
+        if ("echo32_outcomes" not in before or "echo32_outcomes" not in after
+                or before["code"] != after["code"]
+                or not 0 < after["t"] - before["t"] <= per_sample * 30 + 30):
+            return "unknown"
+        n = after["echo32_attempts"] - before["echo32_attempts"]
+        if not 0 <= n <= ECHO_DEPTH:
+            return "unknown"
+        if n:
+            attempts.extend((poll, entry) for entry in after["echo32_outcomes"][-n:])
+    if "ambiguous" in (incoming, outgoing):
+        return "ambiguous"
+    observed = ("current", "following", "not_observed")
+    if incoming not in observed or outgoing not in observed:
+        return "unknown"
+    hits = [(poll, entry[4]) for poll, entry in attempts if int(entry[:4], 16) == seq]
+    if not hits:
+        return "absent" if incoming == outgoing == "not_observed" else "ambiguous"
+    if len(hits) != 1:
+        return "ambiguous"
+    poll, status = hits[0]
+    if outgoing != "not_observed" and (status != "q" or poll > index + (outgoing == "following")):
+        return "ambiguous"
+    if incoming == "not_observed":
+        # Preparation and submission errors can bypass the request callback.
+        # Require the entire CLI interval, bounded by adjacent successes,
+        # before trusting a sequence number without that callback.
+        if status not in ("p", "f") or poll != index or not adjacent_success:
+            return "ambiguous"
+        first = i - i % per_sample
+        expected = [f"{(seq + j - i) % 65536:04x}{status if j == i else 'q'}"
+                    for j in range(first, first + per_sample)]
+        if [entry for k, entry in attempts if k == index] != expected:
+            return "ambiguous"
+        if i == first and rows[index]["echo32_outcomes"][-1:] != [f"{(seq-1) % 65536:04x}q"]:
+            return "ambiguous"
+        if i == first + per_sample - 1:
+            following = [entry for k, entry in attempts if k == index + 1]
+            if following[:1] != [f"{(seq+1) % 65536:04x}q"]:
+                return "ambiguous"
+    elif status in ("p", "f") or poll != index + (incoming == "following"):
+        return "ambiguous"
+    return SUBMISSION[status]
+
+
 def analyze(directory, root, mode, *, btmf=False):
     paths = {name: directory / (name + ".log") for name in ("mp10", "p4")}
     logs = {name: path.read_bytes() for name, path in paths.items()}
@@ -235,6 +295,9 @@ def analyze(directory, root, mode, *, btmf=False):
                 "image changed during replay")
         rows[name] = list(snapshots(lines))
         require(len(rows[name]) == result["samples"], "incomplete health records")
+        outcomes = echo_outcome_layout(image)
+        require(all(("echo32_outcomes" in row) == outcomes for row in rows[name]),
+                "echo outcomes disagree with image")
         boot[name] = boot_identity(lines, name, result["samples"]) is not None
         # The fleet replay validates each router locator. Require a stable
         # peer ID and boot evidence before attributing a local event to it.
@@ -285,13 +348,16 @@ def analyze(directory, root, mode, *, btmf=False):
                                           rows[sender][index+1]["echo_history"]["reply_seq"],
                                           seq, position, count, gap):
             gap = None
-        retries, pattern = retry_evidence(loss, boot, sender, receiver, gap)
+        outcome = submission(rows[receiver], boot[receiver], i, count, seq, incoming, outgoing,
+                             adjacent_success=(i - 1, key) not in missed and (i + 1, key) not in missed)
+        retries, pattern = retry_evidence(loss, boot, sender, receiver, gap, outcome)
         # These are interval totals. No expirations does not rule out retries.
         no_expirations = None if None in retries.values() else not any(retries.values())
         changes = {board: peer_events(rows[board], index, routers[peer], interval + 30) if boot[board] else None
                    for board, peer in ((sender, receiver), (receiver, sender))}
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            peer_router_events=changes,
+                           reply_submission=outcome,
                            callback_gap=gap, no_direct_expirations=no_expirations,
                            direct_expirations=retries, retry_pattern=pattern,
                            mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),

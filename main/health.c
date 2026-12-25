@@ -36,6 +36,19 @@ static bool echo_observed;
 static struct lab_router_events routers;
 static bool watching_routers;
 
+#ifdef LAB_BTMF
+static otInstance *echo_instance;
+static struct lab_echo_outcomes outcomes;
+
+void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcome)
+{
+    if (!echo_observed || instance != echo_instance) return;
+    unsigned slot = outcomes.attempts++ % LAB_ECHO_DEPTH;
+    outcomes.seq[slot] = seq;
+    outcomes.status[slot] = outcome;
+}
+#endif
+
 static void router_changed(otNeighborTableEvent event, const otNeighborTableEntryInfo *entry)
 {
     lab_router_record(&routers, event, entry);
@@ -48,7 +61,12 @@ void lab_health_watch_echo(otInstance *instance)
         otThreadRegisterNeighborTableCallback(instance, router_changed);
         watching_routers = true;
     }
-    if (!echo_observed) echo_observed = lab_echo_register(instance, &echoes) == OT_ERROR_NONE;
+    if (!echo_observed) {
+        echo_observed = lab_echo_register(instance, &echoes) == OT_ERROR_NONE;
+#ifdef LAB_BTMF
+        if (echo_observed) echo_instance = instance;
+#endif
+    }
 }
 
 static const char *const k_watch_tasks[] = {
@@ -244,6 +262,9 @@ static bool collect_ot(struct lab_health_ot *out)
     out->echo_replies = echoes.replies;
     out->echo_history = echoes.history;
     out->routers = routers;
+#ifdef LAB_BTMF
+    out->outcomes = outcomes;
+#endif
 
     esp_openthread_lock_release();
 
@@ -504,6 +525,16 @@ void lab_health_print(const struct lab_health_snapshot *snap)
         print_echo_history("req_ms", NULL, snap->ot.echo_history.req_ms, snap->ot.echo_requests);
         print_echo_history("reply_ms", NULL, snap->ot.echo_history.reply_ms, snap->ot.echo_replies);
         print_router_events(&snap->ot.routers);
+#ifdef LAB_BTMF
+        const struct lab_echo_outcomes *log = &snap->ot.outcomes;
+        uint32_t size = log->attempts < LAB_ECHO_DEPTH ? log->attempts : LAB_ECHO_DEPTH;
+        printf(" echo32_attempts=%" PRIu32 " echo32_outcomes=", log->attempts);
+        if (!size) putchar('-');
+        for (uint32_t i = log->attempts - size; i < log->attempts; ++i) {
+            unsigned slot = i % LAB_ECHO_DEPTH;
+            printf("%04x%c", (unsigned)log->seq[slot], log->status[slot]);
+        }
+#endif
     }
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }

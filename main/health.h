@@ -86,6 +86,13 @@ struct lab_health_ot {
     uint32_t echo_requests, echo_replies;
     struct lab_echo_history echo_history;
     struct lab_router_events routers;
+#ifdef LAB_BTMF
+    struct lab_echo_outcomes {
+        uint32_t attempts;
+        uint16_t seq[LAB_ECHO_DEPTH];
+        char status[LAB_ECHO_DEPTH];
+    } outcomes;
+#endif
 };
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
@@ -120,6 +127,11 @@ int lab_health(void);
 
 // Register once under the OT lock before starting the console.
 void lab_health_watch_echo(otInstance *instance);
+
+#ifdef LAB_BTMF
+// Called at the end of OpenThread's local echo responder under the OT lock.
+void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcome);
+#endif
 
 // Sample metrics without printing. Returns true when OpenThread metrics were
 // collected; returns false (with system metrics still populated) if the OT

@@ -38,7 +38,8 @@ class Stage(unittest.TestCase):
             (self.stage / name).mkdir(parents=True)
         for pattern in ("CMakeLists.txt", "partitions.csv", "main/CMakeLists.txt",
                         "main/*.c", "main/*.cpp", "main/*.h", "boards/split_browse.cmake",
-                        "boards/btmf.cmake", "boards/btmf_udp.cmake", "boards/first_ra.cmake"):
+                        "boards/btmf.cmake", "boards/btmf_udp.cmake", "boards/first_ra.cmake",
+                        "boards/echo_reply.cmake"):
             for path in project.glob(pattern):
                 relative = path.relative_to(project)
                 shutil.copyfile(path, self.root / relative)
@@ -71,6 +72,13 @@ class Stage(unittest.TestCase):
             btmf_fleet.check_p4_stage(self.root)
 
     def test_initial_ra_staging_and_legacy_project(self):
+        for project in (self.stage, self.root):
+            (project / "boards/echo_reply.cmake").unlink()
+            with self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+        for project in (self.stage, self.root):
+            (project / "boards/btmf.cmake").write_text('include("first_ra.cmake")\n')
+        btmf_fleet.check_p4_stage(self.root)
         for project in (self.stage, self.root):
             (project / "boards/first_ra.cmake").unlink()
             with self.assertRaises(ValueError):
@@ -107,7 +115,7 @@ class Stage(unittest.TestCase):
                     btmf_fleet.check_p4_stage(self.root, profile)
                 path.write_bytes(data)
             for extra in ("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake",
-                          "boards/first_ra.cmake"):
+                          "boards/first_ra.cmake", "boards/echo_reply.cmake"):
                 shutil.copyfile(self.root / extra, stage / extra)
                 with self.subTest(profile=profile, extra=extra), self.assertRaises(ValueError):
                     btmf_fleet.check_p4_stage(self.root, profile)

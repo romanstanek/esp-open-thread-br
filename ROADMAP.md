@@ -199,10 +199,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 38 hours 25 minutes the four boards had 462 samples
-with no reported health issues. All 18,440 wired replies arrived through
-MP10, including three that took at least one second. Of 9,220 mesh
-probes, 9,219 returned. In round 2762 the P4 CLI
+zero-loss check. At 38 hours 45 minutes the four boards had 466 samples
+with no reported health issues. All 18,600 wired replies arrived through
+MP10, including three that took at least one second. Of 9,300 mesh
+probes, 9,299 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -311,8 +311,16 @@ The installed images cannot distinguish these outcomes.
 showed that all 200 injected reply allocation failures reproduced
 the disabled responder's callback sequences, times and IP counts.
 The soak replay now separates missing callbacks from retry exhaustion.
-Physical attribution still requires evidence of reply creation and
-submission on the receiving gateway.
+The new [reply history](docs/health.md#local-echo-reply-outcomes)
+distinguished injected preparation and submission errors from a
+dropped request even when both callbacks were missing. The 2,800
+simulated intervals covered two probe spacings and 100 seeds.
+Four incremental BTMF candidates passed verification and synthetic
+48-hour replay. Their ELF SHA-256 prefixes were `268d97f975ded28c`
+(S3), `644e1f5ddfad8d18` (Waveshare), `e15171ddd810d3b2` (MP10)
+and `b05787e19d7f55e6` (P4). None was flashed. The installed
+`5c76c9d` images lack this history, so the physical timeout remains
+unattributed.
 
 In [simulated power cuts with a second radio fault](FAILOVER-PLAN.md#retrying-incomplete-peer-checks-after-power-loss),
 repeating the full-size peer checks earlier in each decision window

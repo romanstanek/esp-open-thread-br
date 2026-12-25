@@ -858,6 +858,61 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check([unit])
 
+    @patch.object(verify_mod, "ECHO_REPLY_SHA256", hashlib.sha256(b"reply outcome").hexdigest())
+    def test_echo_reply_source_and_symbol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            (project / "boards").mkdir()
+            build = project / "build-btmf-s3"
+            build.mkdir()
+            generated = build / "echo_reply.cpp"
+            unit = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/src/core/net/icmp6.cpp"}
+            hook = "00123456 T lab_echo_outcome\n"
+
+            def check(rows, nm=hook, enabled=True):
+                verify_mod.verify_echo_reply(build, json.dumps(rows), nm, enabled)
+
+            module = project / "boards/btmf.cmake"
+            module.write_text('include("first_ra.cmake")\n')
+            check([stock], "")
+            check([stock], "", False)
+            with self.assertRaisesRegex(SystemExit, "echo reply source"):
+                check([stock])
+            module.write_text('include("echo_reply.cmake")\n')
+            with self.assertRaisesRegex(SystemExit, "echo reply source"):
+                check([stock], "")
+            with self.assertRaisesRegex(SystemExit, "echo reply source"):
+                check([unit])
+            generated.write_bytes(b"reply outcome")
+            check([unit])
+            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/echo_reply.cpp"}],
+                         [{"file": "/other.cpp", "command": "cc echo_reply.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "echo reply source"):
+                    check(rows)
+            for nm in ("", hook * 2, hook.replace(" T ", " t "), hook.replace(" T ", " D ")):
+                with self.subTest(nm=nm), self.assertRaisesRegex(SystemExit, "lab_echo_outcome"):
+                    check([unit], nm)
+            for rows, nm in (([stock], hook), ([unit], "")):
+                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
+                    check(rows, nm, False)
+            for enabled, row, nm in ((False, stock, ""), (True, unit, hook)):
+                for name in ("test_echo_reply.cpp", "nexus_reply.cpp", "echo_metrics.cpp"):
+                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus echo"):
+                        check([row, {"file": "/tests/" + name}], nm, enabled)
+                for name in ("intervalReply", "IntervalReply::Deny(otInstance*)", "lab_test_echo_fail"):
+                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus echo"):
+                        check([row], nm + f"00234567 t {name}\n", enabled)
+            generated.write_bytes(b"stale")
+            with self.assertRaisesRegex(SystemExit, "echo reply source digest"):
+                check([unit])
+            generated.unlink()
+            shared = project / "copy.cpp"
+            shared.write_bytes(b"reply outcome")
+            generated.symlink_to(shared)
+            with self.assertRaisesRegex(SystemExit, "echo reply source"):
+                check([unit])
+
     @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
     def test_split_mdns_source(self):
         with tempfile.TemporaryDirectory() as tmp:

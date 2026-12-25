@@ -77,6 +77,14 @@ def echo_layout(image):
     return seq[0], ticks[0]
 
 
+def echo_outcome_layout(image):
+    attempts = b" echo32_attempts=%" in image
+    outcomes = b" echo32_outcomes=" in image
+    if attempts != outcomes:
+        raise ValueError("incomplete echo outcome markers")
+    return outcomes
+
+
 def check_mac_sample(sample, expected_mac_extra):
     """A missing read is distinct from an image with a different MAC layout."""
     if expected_mac_extra and "unavailable" not in sample and "mac" not in sample:
@@ -109,23 +117,31 @@ def check_echo_sample(sample, previous, layout):
 
 
 def check_router_events(sample, previous, expected=None):
+    check_retained(sample, previous, expected, "router_events", "router_log", "router event")
+
+
+def check_echo_outcomes(sample, previous, expected=None):
+    check_retained(sample, previous, expected, "echo32_attempts", "echo32_outcomes", "echo outcome")
+
+
+def check_retained(sample, previous, expected, counter, log, name):
     if "unavailable" in sample:
         return
-    present = "router_log" in sample
+    present = log in sample
     if expected is not None and present != expected:
-        raise ValueError("router events disagree with image")
+        raise ValueError(f"{name}s disagree with image")
     if not previous or "unavailable" in previous:
         return
-    if present != ("router_log" in previous):
-        raise ValueError("mixed router event formats")
+    if present != (log in previous):
+        raise ValueError(f"mixed {name} formats")
     if not present:
         return
-    added = sample["router_events"] - previous["router_events"]
+    added = sample[counter] - previous[counter]
     if added < 0:
-        raise ValueError("router event count decreased")
-    kept = len(sample["router_log"]) - added
-    if kept > 0 and previous["router_log"][-kept:] != sample["router_log"][:kept]:
-        raise ValueError("router event history changed")
+        raise ValueError(f"{name} count decreased")
+    kept = len(sample[log]) - added
+    if kept > 0 and previous[log][-kept:] != sample[log][:kept]:
+        raise ValueError(f"{name} history changed")
 
 
 def echo_ring(raw, keys, counts, width):
@@ -220,6 +236,8 @@ def decode(parts):
                 keys = HISTORY + ECHO_TIMES if timed else HISTORY
                 if len(tokens) > len(keys):
                     keys = keys + ["router_events", "router_log"]
+                if len(tokens) > len(keys):
+                    keys = keys + ["echo32_attempts", "echo32_outcomes"]
                 raw = fields(tokens, keys)
                 sample["echo_history"] = echo_ring(raw, HISTORY, sample["echo"], 4)
                 if timed:
@@ -233,6 +251,14 @@ def decode(parts):
                     for entry in entries:
                         require(re.fullmatch(r"[+-][0-9a-f]{10}", entry) and int(entry[1:3], 16) <= 62)
                     sample["router_log"] = entries
+                if "echo32_attempts" in raw:
+                    sample["echo32_attempts"] = number(raw["echo32_attempts"])
+                    count = min(sample["echo32_attempts"], ECHO_DEPTH)
+                    log = raw["echo32_outcomes"]
+                    require(len(log) == 5 * count if count else log == "-")
+                    entries = [log[i:i+5] for i in range(0, 5 * count, 5)]
+                    require(all(re.fullmatch(r"[0-9a-f]{4}[sapfq]", entry) for entry in entries))
+                    sample["echo32_outcomes"] = entries
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -242,7 +268,7 @@ def snapshots(lines, expected_elf=None):
     parts = []
     digest = None
     mac_format = mac_extra = None
-    rcp_format = echo_format = usb_format = router_format = None
+    rcp_format = echo_format = usb_format = router_format = outcome_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -302,6 +328,10 @@ def snapshots(lines, expected_elf=None):
                 if router_format is not None and router_format != has_router_log:
                     raise ValueError(f"mixed router event formats at line {line_no}")
                 router_format = has_router_log
+                has_outcomes = "echo32_outcomes" in sample
+                if outcome_format is not None and outcome_format != has_outcomes:
+                    raise ValueError(f"mixed echo outcome formats at line {line_no}")
+                outcome_format = has_outcomes
             yield sample
             parts = []
     if parts:
@@ -339,7 +369,7 @@ def mac_delta(previous, current, max_gap):
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
               max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None, echo_intervals=None,
               require_stable_topology=False, expected_echo_layout=None, expected_mac_extra=None,
-              expected_router_events=None):
+              expected_router_events=None, expected_echo_outcomes=None):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     usb_samples = usb_observed = 0
@@ -455,6 +485,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
 
         # A missed OT lock leaves any retained events verifiable at the next poll.
         check_router_events(s, last_router, expected_router_events)
+        check_echo_outcomes(s, last_router, expected_echo_outcomes)
         if "router_log" in s:
             last_router = s
 

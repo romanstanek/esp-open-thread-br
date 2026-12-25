@@ -83,7 +83,8 @@ for bad in ("", " req_seq=-", " req_seq=0000 reply_seq=-", " req_seq=- reply_seq
     cli(observed.replace(" req_seq=- reply_seq=-", bad, 1), 2)
 
 # Exercise both the sequence-only image and timed rings at their capacity.
-legacy_history = re.sub(r" req_ms=\S+ reply_ms=\S+ router_events=\S+ router_log=\S+", "", observed)
+legacy_history = re.sub(r" req_ms=\S+ reply_ms=\S+ router_events=\S+ router_log=\S+"
+                        r"(?: echo32_attempts=\S+ echo32_outcomes=\S+)?", "", observed)
 assert all("echo_times" not in s for s in snapshots(legacy_history.splitlines()))
 assert echo_changes(observed) == echo_changes(legacy_history)
 cli(observed.replace(" req_ms=- reply_ms=-", "", 1), 2)

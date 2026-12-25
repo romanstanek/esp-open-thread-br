@@ -5,7 +5,7 @@
     const unsigned fault = atoi(getenv("FAULT"));
     const unsigned offset = atoi(getenv("OFFSET"));
     const unsigned extra = atoi(getenv("EXTRA"));
-    VerifyOrQuit(fault <= 6 && (offset == 0 || offset == 70));
+    VerifyOrQuit(fault <= 8 && (offset == 0 || (offset == 70 && fault <= 5)));
     const bool silent = fault == 5; // Disable only automatic echo responses on B.
     const bool reply = fault == 2 || fault == 4;
     Node *nodes[] = {&a, &b, &x, &y};
@@ -44,7 +44,7 @@
         {
             intervalReply.receiver = &b.GetInstance();
             intervalReply.sequence = a.Get<Ip6::Icmp>().GetEchoSequence();
-            intervalReply.inject = fault == 6;
+            intervalReply.fault = fault;
         }
         reverse.Start(a, b);
         if (round == 2 && silent)
@@ -78,6 +78,7 @@
     for (unsigned i = 0; i < aCounts.replies; ++i)
         printf(" reply=%u,%u", unsigned(aCounts.history.reply[i]), aCounts.history.reply_ms[i]);
     printf("\n");
+    printf("outcome %c\n", intervalReply.outcome ? intervalReply.outcome : '-');
     printf("submission %u %u %u %u %u %u\n", intervalReply.entered, intervalReply.allocations,
            intervalReply.failures, intervalReply.submitted, intervalReply.accepted, intervalReply.denied);
     printf("interval %u %u %u %u %u %u\n", fade.hits, received, bCounts.requests, aCounts.replies,

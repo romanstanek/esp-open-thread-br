@@ -144,7 +144,7 @@ uint16_t otMessageGetOffset(const otMessage *msg)
     return 48;
 }
 
-static void observe(unsigned type, unsigned code, unsigned size, bool multicast)
+static uint16_t observe(unsigned type, unsigned code, unsigned size, bool multicast)
 {
     otMessageInfo info = {0};
     info.mSockAddr.mFields.m8[0] = multicast ? 0xff : 0xfd;
@@ -155,6 +155,7 @@ static void observe(unsigned type, unsigned code, unsigned size, bool multicast)
 
     payload = size;
     observer->mReceiveCallback(observer->mContext, (otMessage *)&fake_message, &info, &header);
+    return (uint16_t)(sequence - 1);
 }
 static int fake_caller_handle;
 static int fake_task_handles[TEST_TASK_COUNT];
@@ -806,6 +807,12 @@ static void test_buffer_and_child_boundaries(void)
     assert(strstr(out, "ot_children role=detached active=0 restoring=0 total=0 max=0 free=0 sleepy=0 queued_msgs=0\n") != NULL);
 }
 
+#ifdef LAB_BTMF
+#define OUTCOME_LOG(value) " echo32_attempts=" value
+#else
+#define OUTCOME_LOG(value) ""
+#endif
+
 static void test_echo(void)
 {
     reset_mocks();
@@ -825,7 +832,7 @@ static void test_echo(void)
     neighbor(OT_NEIGHBOR_TABLE_EVENT_CHILD_REMOVED, 3);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " req_seq=- reply_seq=- req_ms=- reply_ms=- router_events=0 router_log=- sample_s=3661\n"));
+    assert(strstr(out, " req_seq=- reply_seq=- req_ms=- reply_ms=- router_events=0 router_log=-" OUTCOME_LOG("0 echo32_outcomes=-") " sample_s=3661\n"));
     assert(esp_openthread_lock_acquire(1));
     alarm_ms = UINT32_MAX - 1;
     observe(128, 0, 32, false);
@@ -840,16 +847,24 @@ static void test_echo(void)
     observe(129, 1, 32, false);
     observe(128, 0, 8, false);
     observe(133, 0, 32, false);
+#ifdef LAB_BTMF
+    lab_echo_outcome(NULL, 55, 'q');
+    lab_echo_outcome(esp_openthread_get_instance(), 0xfffe, 'q');
+    lab_echo_outcome(esp_openthread_get_instance(), 0, 'a');
+#endif
     assert(alarm_reads == 6);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 req_seq=fffe0000 reply_seq=ffff"
                        " req_ms=fffffffe00000000 reply_ms=ffffffff"
-                       " router_events=3 router_log=+0afffffffe-0affffffff+0b00000000 sample_s=3661\n"));
+                       " router_events=3 router_log=+0afffffffe-0affffffff+0b00000000" OUTCOME_LOG("2 echo32_outcomes=fffeq0000a") " sample_s=3661\n"));
     assert(esp_openthread_lock_acquire(1));
     for (unsigned i = 0; i < 17; i++) {
         ++alarm_ms;
         observe(128, 0, 32, false);
+#ifdef LAB_BTMF
+        lab_echo_outcome(esp_openthread_get_instance(), i, "sapfq"[i % 5]);
+#endif
         if (i < 7)
             neighbor(i % 2 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED : OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED,
                      11 + (i + 1) / 2);
@@ -861,7 +876,10 @@ static void test_echo(void)
                        "0000000a0000000b0000000c0000000d0000000e0000000f0000001000000011"
                        " reply_ms=ffffffff router_events=10 router_log="
                        "+0b00000000-0b00000001+0c00000002-0c00000003"
-                       "+0d00000004-0d00000005+0e00000006-0e00000007 sample_s=3661\n"));
+                       "+0d00000004-0d00000005+0e00000006-0e00000007"
+                       OUTCOME_LOG("19 echo32_outcomes=0001a0002p0003f0004q0005s0006a0007p0008f"
+                                   "0009q000as000ba000cp000df000eq000fs0010a")
+                       " sample_s=3661\n"));
     assert_key_value_grammar(out);
 }
 
@@ -876,7 +894,12 @@ static int emit_soak_fixture(bool watch)
                 alarm_ms = m.time_us / 1000 + n * 30000 + 1000;
                 if (!n) neighbor(i == 1 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED :
                                  OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED, 10);
-                observe(128, 0, 32, false);
+                uint16_t seq = observe(128, 0, 32, false);
+#ifdef LAB_BTMF
+                lab_echo_outcome(esp_openthread_get_instance(), seq, 'q');
+#else
+                (void)seq;
+#endif
                 alarm_ms += 50;
                 if (i != 1 || n) observe(129, 0, 32, false);
             }

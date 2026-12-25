@@ -13,7 +13,7 @@ from endurance import MAC
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_echo import (analyze, gap_candidate, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
-                       retry_evidence, sequences)
+                       retry_evidence, sequences, submission)
 
 
 def timeout(peer):
@@ -27,6 +27,46 @@ def sample(i, seqs):
 
 
 class Echo(unittest.TestCase):
+    def test_local_submission(self):
+        def classify(entries, more=(), *, incoming="current", outgoing="not_observed",
+                     boot=True, adjacent=True, position=1, initial=(), pending=False):
+            rows = []
+            history = list(initial)
+            for i, added in enumerate(((), entries, more)):
+                history.extend(added)
+                rows.append(dict(t=i*300, code=1, echo32_attempts=len(history),
+                                 echo32_outcomes=history[-16:]))
+            return submission(rows[:2] if pending else rows, boot, position, 10, 0, incoming,
+                              outgoing, adjacent_success=adjacent)
+
+        for code, meaning in (("s", "skipped"), ("a", "allocation_failed"), ("p", "ambiguous"),
+                              ("f", "ambiguous"), ("q", "queued")):
+            self.assertEqual(classify(["0000" + code]), meaning)
+            if code != "q":
+                self.assertEqual(classify(["0000" + code], outgoing="following"), "ambiguous")
+        self.assertEqual(classify(["0000q"], outgoing="following"), "queued")
+        self.assertEqual(classify([], ["0000q"], incoming="following"), "queued")
+        self.assertEqual(classify([], ["0000q"], incoming="following", outgoing="current"), "ambiguous")
+        self.assertEqual(classify(["0000q"], ["0000s"]), "ambiguous")
+        self.assertEqual(classify(["0000q"], incoming="following"), "ambiguous")
+        self.assertEqual(classify(["0000q"], pending=True), "unknown")
+        self.assertEqual(classify(["0000q"], boot=False), "unknown")
+        self.assertEqual(classify(["0000q"], ["0001q"] * 17), "unknown")
+        self.assertEqual(classify([], initial=["0000q"], incoming="not_observed"), "absent")
+        self.assertEqual(classify([]), "ambiguous")
+        # A handler error can bypass the request callback. Require the entire
+        # interval in sequence order, including across sequence and poll wrap.
+        for code in ("f", "p"):
+            entries = ["ffffq", "0000" + code] + [f"{n:04x}q" for n in range(1, 9)]
+            expected = "submission_failed" if code == "f" else "preparation_failed"
+            self.assertEqual(classify(entries, incoming="not_observed"), expected)
+            self.assertEqual(classify(entries, incoming="not_observed", adjacent=False), "ambiguous")
+            self.assertEqual(classify(entries[1:], incoming="not_observed"), "ambiguous")
+            self.assertEqual(classify(["002aq"] + entries[1:], incoming="not_observed"), "ambiguous")
+            edge = [f"{n:04x}q" for n in range(65527, 65536)] + ["0000" + code]
+            self.assertEqual(classify(edge, ["0001q"], incoming="not_observed", position=9), expected)
+            self.assertEqual(classify(edge, ["0002q"], incoming="not_observed", position=9), "ambiguous")
+
     def test_mac_windows(self):
         old = dict(mac_direct_exp=1)
         extra = dict(mac_direct_exp=0, mac_unknown=3, mac_sec=2)
@@ -63,6 +103,9 @@ class Echo(unittest.TestCase):
 
         counts = {"mp10": 1, "p4": 0}
         self.assertEqual(check(), (counts, "request"))
+        for failure in ("preparation_failed", "submission_failed"):
+            self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "request", failure),
+                             (counts, None))
         for status in ("ambiguous", "current_pending", "following", "pending", "unanchored"):
             self.assertEqual(check(status), (counts, None))
             self.assertEqual(check(reply=status), (counts, None))
@@ -223,6 +266,7 @@ class Echo(unittest.TestCase):
             result = analyze(logs, root, "soak")
             self.assertTrue(result["diagnostic_only"])
             event, = result["timeouts"]
+            self.assertEqual(event["reply_submission"], "unknown")
             self.assertEqual(event["direct_expirations"], {"mp10": None, "p4": None})
             self.assertIsNone(event["no_direct_expirations"])
             self.assertIsNone(event["callback_gap"])
@@ -300,9 +344,33 @@ class Echo(unittest.TestCase):
             p4.write_text(original.replace(f"req_ms={132000:08x}", f"req_ms={132001:08x}"))
             with self.assertRaisesRegex(ValueError, "echo timestamps changed"):
                 analyze(logs, root, "soak")
-            p4.write_text(original)
-            p4.write_text(p4.read_text().replace("0123456789abcdef", "1123456789abcdef", 1))
+            p4.write_text(original.replace("0123456789abcdef", "1123456789abcdef", 1))
             with self.assertRaises(ValueError):
+                analyze(logs, root, "soak")
+            p4.write_text(original)
+            # Only the receiver has the submission marker. The CLI timed out
+            # despite a queued reply that reached the sender in the next poll.
+            image = P4_BOOT_FORMAT + timed + b" mac_unknown=%u mac_sec=%u router_events=%u router_log="
+            install("p4", image + b" echo32_attempts=%u echo32_outcomes=")
+            lines = p4.read_text().splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith("ot_counters "):
+                    n = int(line.partition(" echo32_req=")[2].split()[0])
+                    log = "".join(f"{k:04x}q" for k in range(max(0, n - 16), n)) or "-"
+                    suffix = f" router_events=0 router_log=- echo32_attempts={n} echo32_outcomes={log}"
+                    lines[i] = line.replace(" sample_s=", suffix + " sample_s=")
+            p4.write_text("\n".join(lines) + "\n")
+            event, = analyze(logs, root, "soak")["timeouts"]
+            self.assertEqual(event["reply_submission"], "queued")
+            valid = p4.read_text()
+            stripped = " ".join(part for part in valid.split(" ")
+                                if not part.startswith(("echo32_attempts=", "echo32_outcomes=")))
+            p4.write_text(stripped)
+            with self.assertRaisesRegex(ValueError, "outcomes disagree"):
+                analyze(logs, root, "soak")
+            p4.write_text(valid)
+            install("p4", image)
+            with self.assertRaisesRegex(ValueError, "outcomes disagree"):
                 analyze(logs, root, "soak")
 
 

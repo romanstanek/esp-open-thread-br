@@ -135,6 +135,8 @@ def qualify(idf):
                     f"{board}: missing paired MAC counters in {name}")
             require(b" router_events=%lu router_log=\0" in image,
                     f"{board}: missing router history in {name}")
+            require(b" echo32_attempts=%lu echo32_outcomes=\0" in image,
+                    f"{board}: missing echo reply outcomes in {name}")
             require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
             require(all(marker in image for marker in PATH_MARKERS), f"{board}: missing path trace in {name}")
             require(RETURN_MARKER in image, f"{board}: missing return trace in {name}")

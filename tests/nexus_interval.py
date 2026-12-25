@@ -12,7 +12,8 @@ from nexus_fade import compile_trial
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_echo import matching_sequences
 
-FAULTS = ("clean", "drop-request", "drop-reply", "delay-request", "delay-reply", "silent-responder", "allocation-failure")
+FAULTS = ("clean", "drop-request", "drop-reply", "delay-request", "delay-reply", "silent-responder",
+          "allocation-failure", "preparation-failure", "submission-failure")
 
 
 def trial(temp, seed, extra, offset, fault):
@@ -27,17 +28,21 @@ def trial(temp, seed, extra, offset, fault):
     hits, *observed = map(int, rows[0][1:])
     active = fault if not offset else 0
     # CLI replies, request and reply callbacks, direct retry expiries on A and B.
-    expected = [10 - bool(active), 10 - (active == 1), 10 - (active in (1, 2, 5, 6)),
+    expected = [10 - bool(active), 10 - (active in (1, 7, 8)), 10 - (active in (1, 2, 5, 6, 7, 8)),
                 int(active == 1), int(active == 2)]
     if bool(hits) != (active in (1, 2, 3, 4)) or observed != expected:
         raise ValueError(f"{label} {hits=} {observed=} {expected=}")
     submission, = [line for line in run.stdout.splitlines() if line.startswith("submission ")]
     *stages, denied = map(int, submission.split()[1:])
-    submit = int(active not in (1, 5, 6))
+    submit = int(active not in (1, 5, 6, 7, 8))  # Fault 8 bypasses SendDatagram.
     # ICMP dispatch, attempted allocation, allocation failure, IPv6 submission, acceptance.
     expected_stages = [int(active != 1), int(active not in (1, 5)), int(active == 6), submit, submit]
     if stages != expected_stages or bool(denied) != (active == 6):
         raise ValueError(f"{label} unexpected reply stages {submission}")
+    outcome, = [line for line in run.stdout.splitlines() if line.startswith("outcome ")]
+    expected_outcome = {1: "-", 5: "s", 6: "a", 7: "p", 8: "f"}.get(active, "q")
+    if outcome != "outcome " + expected_outcome:
+        raise ValueError(f"{label} recorded {outcome}, inconsistent with {submission}")
     history, = [line for line in run.stdout.splitlines() if line.startswith("history ")]
     _, seq, *entries = history.split()
     requests, replies = [], []
@@ -46,8 +51,8 @@ def trial(temp, seed, extra, offset, fault):
         {"req": requests, "reply": replies}[key].append(int(pair.split(",")[0]))
     if [len(requests), len(replies)] != observed[1:3]:
         raise ValueError(f"{label} incomplete callback rings")
-    if active in (1, 2, 5, 6):
-        gap = "request" if active == 1 else "reply"
+    if active in (1, 2, 5, 6, 7, 8):
+        gap = "request" if active in (1, 7, 8) else "reply"
         if not matching_sequences(requests, replies, int(seq), 2, 10, gap):
             raise ValueError(f"{label} mismatched callback gap")
     else:
@@ -86,8 +91,8 @@ def main():
             clean_pairs = {(row[2], row[1]) for row in baseline}
             for offset in (0, 70):
                 for fault, name in enumerate(FAULTS[1:], 1):
-                    if offset and name == "allocation-failure":
-                        continue  # Synchronous allocation has no later window.
+                    if offset and fault >= 6:
+                        continue  # Synchronous faults have no later window.
                     results, histories = zip(*batch(offset, fault))
                     if name == "silent-responder" and not offset:
                         silent = results, histories

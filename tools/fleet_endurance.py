@@ -84,6 +84,7 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                                              require_stable_topology=require_ip_progress,
                                              expected_echo_layout=endurance.echo_layout(image),
                                              expected_router_events=router_history(image),
+                                             expected_echo_outcomes=endurance.echo_outcome_layout(image),
                                              expected_mac_extra=extended_mac(image))
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
