@@ -748,6 +748,37 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["passed"] and result["unobserved_gap_s"] == 297
     assert result["mesh_sequences_continuous"] is True
     assert not result["diagnostic_only"]
+    assert result["handoff_frag_timeouts"] == dict.fromkeys(TASKS)
+    # Both stages can pass alone while disagreeing across the idle interval.
+    elf = soak / "build-waveshare/open_br_ping.elf"
+    old = elf.read_bytes()
+    new = old + b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
+    logs = [directory / "waveshare.log" for directory in (soak, follow)]
+    originals = [path.read_text() for path in logs]
+    def with_history(text, entry):
+        text = text.replace(hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest())
+        return re.sub(r"ot_counters [^\n]+", lambda m: m[0] + "\n" + entry, text)
+    initial = "r00000000beef0000abcd0070"
+    added = f"p{172900000:08x}beef0001abce0070"
+    try:
+        elf.write_bytes(new)
+        logs[0].write_text(with_history(originals[0], "frag_timeouts total=1 entries=" + initial))
+        logs[1].write_text(with_history(originals[1], "frag_timeouts total=2 entries=" + initial + added))
+        paired = transition(soak, follow, soak)
+        assert paired["handoff_frag_timeouts"]["waveshare"] == 1
+        assert "beef" not in json.dumps(paired)
+        logs[1].write_text(with_history(originals[1], "frag_timeouts total=0 entries=-"))
+        try:
+            transition(soak, follow, soak)
+        except ValueError as exc:
+            assert "fragment timeout total decreased" in str(exc), exc
+        else:
+            raise AssertionError("fragment counter reset accepted between stages")
+    finally:
+        elf.write_bytes(old)
+        for path, original_log in zip(logs, originals):
+            path.write_text(original_log)
+    print("PASS  paired fragment replay counts idle timeouts and rejects hidden resets")
     # Counters and clocks remain continuous. A reset or panic between
     # streams is still disqualifying before the first follow-up poll.
     peer = follow / "mp10.log"

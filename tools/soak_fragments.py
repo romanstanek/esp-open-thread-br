@@ -14,7 +14,7 @@ def _last_tick(events, floor, uptime):
     return floor
 
 
-def fragment_intervals(lines, rows, image, max_gap):
+def fragment_intervals(lines, rows, image, max_gap, *, history=None):
     """Return FIFO tuples of new Events, or None for an unknown interval.
 
     No reports at all returns None. An empty tuple is a covered interval
@@ -33,12 +33,26 @@ def fragment_intervals(lines, rows, image, max_gap):
             or [i for i, _ in reports] != expected):
         raise ValueError("expected one fragment timeout report after each health snapshot")
 
-    previous = decode(reports[0][1])
-    last = _last_tick(previous.entries, 0, rows[0]["t"])
+    samples = [(row["t"], row["code"], decode(line))
+               for row, (_, line) in zip(rows, reports)]
+    if history is not None:
+        history.extend(samples)
+    return _intervals(samples, max_gap)
+
+
+def handoff_count(left, right, max_gap):
+    """Replay both stages so a wrapping clock retains its lower bound."""
+    if not left or not right:
+        return None
+    events = _intervals(left + right, max_gap)[len(left) - 1]
+    return None if events is None else len(events)
+
+
+def _intervals(samples, max_gap):
+    uptime, _, previous = samples[0]
+    last = _last_tick(previous.entries, 0, uptime)
     intervals = []
-    for i, (_, line) in enumerate(reports[1:]):
-        before, after = rows[i], rows[i+1]
-        current = decode(line)
+    for (start, code, previous), (end, next_code, current) in zip(samples, samples[1:]):
         count = current.total - previous.total
         if count < 0:
             raise ValueError("fragment timeout total decreased")
@@ -46,14 +60,13 @@ def fragment_intervals(lines, rows, image, max_gap):
         # the ring can keep rotating without any visible count increase.
         complete = current.total != UINT32_MAX and count <= DEPTH
         new = delta(previous, current) if complete else None
-        if (current.total == UINT32_MAX or before["code"] != after["code"]
-                or not 0 < after["t"] - before["t"] <= max_gap):
-            last = _last_tick(current.entries, 0, after["t"])
+        if (current.total == UINT32_MAX or code != next_code
+                or not 0 < end - start <= max_gap):
+            last = _last_tick(current.entries, 0, end)
             intervals.append(None)
         else:
             # An overwritten ring still consists entirely of new events.
             visible = current.entries if new is None else new
-            last = _last_tick(visible, max(last, before["t"] * 1000), after["t"])
+            last = _last_tick(visible, max(last, start * 1000), end)
             intervals.append(new)
-        previous = current
     return intervals

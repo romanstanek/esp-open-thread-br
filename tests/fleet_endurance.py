@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["build_profile"] == "baseline"
     assert not result["diagnostic_only"] and not result["boards_with_issues"]
     assert all(row["bidirectional_intervals"] == 192 for row in result["boards"].values())
+    assert result["frag_intervals_observed"] == dict.fromkeys(TASKS, 0)
     assert not result["rcp_coverage_complete"] and not any(result["rcp_intervals_observed"].values())
     run(2, "--btmf")  # Missing BTMF artifacts cannot fall back to baseline.
     baseline = {board: path.read_text() for board, path in logs.items()}
@@ -125,6 +126,33 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_text(baseline[board].replace(old, new))
     run(2)
     assert run(0, "--btmf")["build_profile"] == "btmf"
+    # A capable peer may omit fragment history entirely. If sampled,
+    # every poll must carry one consistent record, including the baseline.
+    peer = logs["waveshare"]
+    elf = root / "build-btmf-waveshare/open_br_ping.elf"
+    original = elf.read_bytes()
+    image = original + b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
+    elf.write_bytes(image)
+    raw = peer.read_text().replace(hashlib.sha256(original).hexdigest(), hashlib.sha256(image).hexdigest())
+    peer.write_text(raw)
+    assert run(0, "--btmf")["frag_intervals_observed"] == dict.fromkeys(TASKS, 0)
+    empty = "frag_timeouts total=0 entries=-\n"
+    event = "r00000000beef0000abcd0070"
+    history = f"frag_timeouts total=1 entries={event}\n"
+    # A timeout retained since the opening poll adds no new receive errors.
+    captured = "".join(line + (history if line.startswith("ot_counters ") else "")
+                       for line in raw.splitlines(keepends=True))
+    peer.write_text(captured)
+    covered = run(0, "--btmf")
+    assert covered["frag_intervals_observed"] == dict(waveshare=192, s3=0, mp10=0, p4=0)
+    assert "beef" not in json.dumps(covered) and "abcd0070" not in json.dumps(covered)
+    for invalid in ("", empty + history, history.replace("0070", "0071"), history.replace("beef", "deed")):
+        peer.write_text(captured.replace(history, invalid, 1))
+        run(2, "--btmf")
+    peer.write_text(captured.replace(history, f"frag_timeouts total=4294967295 entries={event*8}\n"))
+    assert run(0, "--btmf")["frag_intervals_observed"] == dict.fromkeys(TASKS, 0)
+    peer.write_text(raw)
+    print("PASS  optional fragment coverage rejects incomplete or inconsistent histories")
     run(2, "--bt")
     logs["p4"].write_text(baseline["p4"])
     run(2, "--btmf")  # Mixed profiles.

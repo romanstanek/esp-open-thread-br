@@ -50,7 +50,10 @@ The ELF SHA-256 prefixes are `50525c9682ea186d` (S3), `7f932266b17028e0`
 (Waveshare), `c41c35839d440e59` (MP10) and `be6310d9e5a36a0f` (P4).
 Cleanup removed 8,672 compiler intermediates totaling 4,453.1 MiB and
 left a 936 MiB checkout. The updated queue analyzer passed a separate
-synthetic 48-hour replay pinned to this report. No image was flashed.
+synthetic 48-hour replay pinned to this report. The retained fleet
+also passed a repeat artifact check and the simulated 48-query split
+discovery rehearsal with preflight evidence for all four images.
+No image was flashed.
 
 Earlier candidate `344a4d6` passed the host suite, all four Backbone
 TMF builds, synthetic replays and a separate artifact recheck. The
@@ -304,8 +307,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 10 minutes, 543 health samples covered
-21,679 of 21,680 wired replies and 10,839 of 10,840 mesh replies.
+zero-loss check. After 45 hours 25 minutes, 546 health samples covered
+21,799 of 21,800 wired replies and 10,899 of 10,900 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -340,6 +343,13 @@ without fragment coverage. The new ELF SHA-256 prefixes are
 `93362981cf0868bb` (S3), `bad40df979a0ba9f` (Waveshare),
 `33b9d3ced12593a5` (MP10) and `ad9372003948b4d3` (P4).
 No board was flashed. The live run lacks this diagnostic.
+
+A synthetic 48-hour and seven-day pair counted one new timeout
+between the last and first Waveshare polls. Replacing the second
+history with an empty counter failed paired replay even though each
+stage was internally consistent. Legacy pairs report unknown coverage
+for that interval. This test provides no physical loss attribution.
+
 The first host suite run stopped at the upstream SRP pending-name
 conflict check after a 1,057 ms jitter draw exceeded its 1,000 ms
 wait. Controlled replay confirmed both conflict rejections and

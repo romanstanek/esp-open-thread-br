@@ -8,6 +8,8 @@ produce diagnostics only. Uptime clocks do not establish simultaneous
 coverage or independent end-to-end delivery. No device access.
 Legacy captures support the topology checks with zero Spinel coverage.
 When present, any Spinel error or recovery increase fails the run.
+Optional fragment histories must match the image and every sample.
+Coverage counts only intervals with a complete retained history.
 """
 import argparse
 import hashlib
@@ -54,7 +56,7 @@ def extended_mac(image):
 
 
 def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
-          rcp_intervals=None, ip_intervals=None, echo_intervals=None, frag_intervals=None, btmf=False):
+          rcp_intervals=None, ip_intervals=None, echo_intervals=None, frag_intervals=None, frag_history=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -86,7 +88,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                     windows = None
                     if any("frag_timeout" in line for line in lines):
                         rows = list(endurance.snapshots(lines, expected_elf=digest))
-                        windows = fragment_intervals(lines, rows, image, max_gap)
+                        history = frag_history.setdefault(board, []) if frag_history is not None else None
+                        windows = fragment_intervals(lines, rows, image, max_gap, history=history)
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
@@ -132,11 +135,15 @@ def main():
     parser.add_argument("--max-gap-s", type=int, default=GAP)
     parser.add_argument("--allow-idle", action="store_true", help="diagnostic only, relax IP progress")
     args = parser.parse_args()
+    fragments = {}
     try:
         result = fleet({b: getattr(args, b) for b in PROFILES}, args.build_root,
-                       args.min_span_s, args.max_gap_s, not args.allow_idle, frag_intervals={}, btmf=args.btmf)
+                       args.min_span_s, args.max_gap_s, not args.allow_idle, frag_intervals=fragments, btmf=args.btmf)
     except ValueError as error:
         parser.error(str(error))
+    result["frag_intervals_observed"] = {
+        board: sum(window is not None for window in windows or ())
+        for board, windows in fragments.items()}
     print(json.dumps(result, sort_keys=True, indent=2))
     return int(not result["health_checks_passed"])
 

@@ -8,7 +8,7 @@ from soak_fixtures import record
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import snapshots
 from frag_timeouts import Event, UINT32_MAX
-from soak_fragments import fragment_intervals
+from soak_fragments import fragment_intervals, handoff_count
 
 
 COMMAND = b"\0fragtimeouts\0"
@@ -48,6 +48,25 @@ class FragmentIntervals(unittest.TestCase):
                     + "open-br> lab status\n" + poll(start+300, baseline+new, queue=queue)
                     + poll(start+600, baseline+new, queue=queue))
             self.assertEqual(parse(text), [new, ()])
+
+    def test_handoff_history(self):
+        def stage(t, entries, total=None):
+            lines = poll(t, entries, total).splitlines()
+            history = []
+            fragment_intervals(lines, list(snapshots(lines)), IMAGE, 330, history=history)
+            return history
+
+        start = UINT32_MAX // 1000
+        baseline = (event(UINT32_MAX),)
+        left = stage(start, baseline)
+        self.assertEqual(handoff_count(left, stage(start+300, baseline), 330), 0)
+        self.assertEqual(handoff_count(left, stage(start+300, baseline+(event(0),)), 330), 1)
+        for right in (stage(start+300, (event(0),)), stage(start+300, (event(UINT32_MAX-1),)*8, 9)):
+            with self.assertRaises(ValueError):
+                handoff_count(left, right, 330)
+        for right in (None, stage(start+331, baseline), stage(start+300, (event(0),)*8, 10),
+                      stage(start+300, (event(0),)*8, UINT32_MAX)):
+            self.assertIsNone(handoff_count(left, right, 330))
 
     def test_rotation_and_overwrite(self):
         events = tuple(event(100000+i, i) for i in range(9))

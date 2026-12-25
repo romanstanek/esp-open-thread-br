@@ -11,6 +11,7 @@ import time
 import endurance
 from endurance import BOOT_FAULT
 from fleet_endurance import HOST_LINKS, PROFILES, fleet
+from soak_fragments import handoff_count
 from soak_probes import verify_probes
 from pair_preflight import MISSING_RADIO, router_identity
 
@@ -295,7 +296,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac, radio, ip, echo, fragments = {}, {}, {}, {}, {}
     health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac,
-                   rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, frag_intervals=fragments, btmf=btmf)
+                   rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, frag_intervals=fragments, btmf=btmf,
+                   frag_history=boundary.setdefault("fragments", {}) if boundary is not None else None)
     traces, clocks, rio, nd, control = {}, {}, {}, {}, {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -380,7 +382,10 @@ def transition(soak, followup, root, *, btmf=False, progress=False):
     first = report(soak, root, "soak", btmf=btmf, boundary=before)
     second = report(followup, root, "endurance", btmf=btmf, boundary=after, progress=progress)
     gap = check_handoff(first, second, before, after, progress=progress)
+    idle = {}
     for board in PROFILES:
+        idle[board] = handoff_count(before["fragments"].get(board), after["fragments"].get(board),
+                                    MODES["soak"][1] + 30)
         # Reuse reset, watermark and counter checks across the boundary.
         # The idle gap itself has no scheduled traffic.
         with (soak / (board + ".log")).open() as left, (followup / (board + ".log")).open() as right:
@@ -389,6 +394,7 @@ def transition(soak, followup, root, *, btmf=False, progress=False):
                                            require_stable_topology=True)
         require(not combined["issues"], f"{board}: discontinuous health at handoff")
     return dict(passed=not progress, diagnostic_only=progress, build_profile=first["build_profile"], unobserved_gap_s=gap,
+                handoff_frag_timeouts=idle,
                 mesh_sequences_continuous=mesh_sequences_continuous(before, after),
                 soak=first, endurance=second)
 

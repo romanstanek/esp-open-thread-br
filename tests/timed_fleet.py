@@ -132,6 +132,9 @@ def check_fragments(root, builds):
                 image = images[board]
                 queue = QueueSampler(board, image)
                 fragments = FragmentSampler(board, image)
+                expected_reads = ["lab health", "lab fragtimeouts"]
+                if board in ("mp10", "p4"):
+                    expected_reads.insert(1, "lab echoqueue")
                 lines, count = [], 0
                 for line in saved[path].splitlines():
                     if line.startswith("app_elf_sha256="):
@@ -150,13 +153,17 @@ def check_fragments(root, builds):
                         stamp = ((now - 24) * 1000) % (1 << 32)
                         frag = f"frag_timeouts total=1 entries={kind}{stamp:08x}beef0000abcd0070"
 
+                    reads = []
+
                     def read(command, timeout):
+                        reads.append(command)
                         return {"lab health": "\n".join(lines[begin:]), "lab echoqueue": "echo_queue total=0 entries=-",
                                 "lab fragtimeouts": frag}[command]
 
                     health = queue.poll(opening, read)
                     lines[begin:] = fragments.collect(health, read).splitlines()
                     assert not queue.error and not fragments.error
+                    assert reads == expected_reads, (board, count, reads)
                     count += 1
                 assert count == 577
                 assert sum(line.startswith("frag_timeouts ") for line in lines) == count
