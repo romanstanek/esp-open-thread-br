@@ -103,7 +103,9 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         const unsigned first = weight_wire_length_for(1);
         const bool mixed = first != weight_wire_length_for(2);
         if (mixed && getenv("OPENBR_WITHDRAW_TX")) WeightIngress::originUs = echo.cutUs;
-        handoff.adaptive = !strcmp(transit, "stop-adaptive");
+        handoff.waitForHop = !strcmp(transit, "stop-wait");
+        handoff.fixedWait = !strcmp(transit, "stop-wait-fixed");
+        handoff.adaptive = handoff.waitForHop || handoff.fixedWait || !strcmp(transit, "stop-adaptive");
         VerifyOrQuit(!handoff.adaptive || mixed);
         if (mixed) printf("withdraw_payload bytes=%s\n", first == 48 ? "small-first" : "large-first");
         else printf("withdraw_payload bytes=%u\n", first - 48);

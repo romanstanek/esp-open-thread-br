@@ -180,6 +180,12 @@ and 28 received first-hop acknowledgments toward the peer's former
 child locator. None reached the peer. In 13 of those trials the peer
 had received the original request, leaving its return path unresolved.
 
+In [matched next-hop waits](FAILOVER-PLAN.md#waiting-for-a-next-hop-during-peer-promotion),
+checking for a route every 25 ms reduced missed deadlines from 57 to
+40. Waiting a fixed 750 ms increased them to 109. The conditional
+wait required simulator knowledge of the peer's current locator and
+left all 28 former-child misses unresolved. Firmware timing is unchanged.
+
 During a [second simulated leader loss](FAILOVER-PLAN.md#a-second-leader-loss-after-withdrawal),
 the election hold reduced misses during 150 seconds of isolation from
 1,465 to 17 across 100 board-timer runs. Reunion produced another
@@ -278,10 +284,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 42 hours 55 minutes the four boards had 516 samples
-with no reported health issues. All 20,600 wired replies arrived through
-MP10, including three that took at least one second. Of 10,300 mesh
-probes, 10,299 returned. In round 2762 the P4 CLI
+zero-loss check. At 43 hours 15 minutes the four boards had 520 samples
+with no reported health issues. All 20,760 wired replies arrived through
+MP10, including three that took at least one second. Of 10,380 mesh
+probes, 10,379 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

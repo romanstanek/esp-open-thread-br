@@ -13,6 +13,7 @@ struct ManagerReturn
     char ingress[301]{};
     unsigned delay = 0, parent[16]{};
     bool adaptive = false;
+    bool waitForHop = false, fixedWait = false;
     bool survivor = false;
     const char *stop = nullptr;
     unsigned rxBefore = 0;
@@ -57,7 +58,7 @@ struct ManagerReturn
         }
     }
 
-    // The host can see a missing reply, but cannot inspect peer state.
+    // Only the counterfactual waitForHop arm can inspect peer state.
     // Keep a separate identifier space so late originals remain visible.
     void Retry(Node &a, Node &b, Node &peer, Echo &echo, unsigned ms)
     {
@@ -68,11 +69,24 @@ struct ManagerReturn
         if (stop && !echo.stoppedB) return;
         if (stop) VerifyOrQuit(!survivor);
         VerifyOrQuit(installed && qualified && echo.extra < 15 && ms == (original - 1) * 1000 + delay);
+        auto target = otThreadGetRloc16(&peer.GetInstance());
+        if (waitForHop && delay <= 750 && peer.Get<Mle::Mle>().IsRouter())
+        {
+            // The simulator knows the promoted locator even if A still
+            // has the child mapping. Leave A's actual EID lookup intact.
+            VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() || a.Get<Mle::Mle>().IsLeader());
+            const auto hop = a.Get<RouterTable>().GetNextHop(target);
+            printf("withdraw_wait id=%u ms=%u peer=%u hop=%u\n", original, ms, target, hop);
+            if (hop == Mle::kInvalidRloc16 && delay < 750)
+            {
+                delay += 25;
+                return;
+            }
+        }
         const unsigned id = Echo::kRegular + ++echo.extra;
         parent[echo.extra] = original;
         weight_wire_repeat(id, original);
-        // Observe the route only after the host's decision to resend.
-        auto target = otThreadGetRloc16(&peer.GetInstance());
+        // Record the route at the actual resend, including at the cap.
         if (peer.Get<Mle::Mle>().IsChild())
         {
             // An early retry can precede promotion. A child locator is
@@ -164,9 +178,8 @@ struct ManagerReturn
             baseline[2] = Retries(peer);
         }
         const unsigned id = ++echo.sent;
-        // The host knows the size at send time. Never consult peer
-        // state or a later reply to choose this request's deadline.
-        if (adaptive) delay = weight_wire_length_for(id) == 48 ? 900 : 500;
+        // Reset any previous poll deferral at the next primary.
+        if (adaptive) delay = weight_wire_length_for(id) == 48 ? 900 : (fixedWait ? 750 : 500);
         if (peerUpgrade && ms - peerUpgrade < 3000)
             printf("mapping id=%u child=%u peer=%u a=%d b=%d\n", id, childLocator, otThreadGetRloc16(&peer.GetInstance()),
                    Locator(leader.ot, echo.dst), Locator(live.ot, echo.dst));

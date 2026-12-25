@@ -3886,6 +3886,50 @@ The simulation knows the peer's current locator independently of A's
 cache. A physical host cannot assume that knowledge. Record the route
 snapshot, first-hop result and peer receipt separately on the bench.
 
+#### Waiting for a next hop during peer promotion
+
+[The matched wait experiment](tests/withdraw_wait.py) starts with
+the same alternating streams, immediate withdrawal and one-second
+deadline. Keep the small retry at 900 ms. Compare the existing 500 ms
+full-size retry with a fixed 750 ms retry and a conditional wait.
+For the conditional wait, start at 500 ms and check A's next hop for
+the promoted peer every 25 ms. Retry at the first usable hop or at
+750 ms, whichever comes first. Cancel if the original reply arrives.
+A peer still attached as a child gets the ordinary 500 ms retry.
+
+This is a simulation control. The lookup uses the simulator's knowledge
+of the promoted peer's current router locator. A is a router or leader
+at each lookup and retains its own address cache for the actual send.
+The experiment does not install a route or repair a stale mapping.
+
+After the mixed and transmit comparisons, run both timer profiles.
+The runner reuses saved controls when present. It checks prior probes,
+callbacks and earlier retries through the first possible change in
+timing, then compares each original ID's deadline across policies.
+
+```sh
+python3 tests/withdraw_wait.py build-ot-weight-recovery-board 300
+python3 tests/withdraw_wait.py build-ot-weight-recovery 300
+```
+
+Across 1,200 matched cases each policy sent 177,991 originals and 277
+retries. No peer saw both IDs for the same request.
+
+| Full-size retry | First reply on time | Late | Unanswered | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ms | 177,934 | 0 | 57 | 57 |
+| Fixed 750 ms | 177,882 | 74 | 35 | 109 |
+| Conditional 500–750 ms | 177,951 | 5 | 35 | 40 |
+
+The conditional wait recovered 17 of the 29 previous `NoRoute`
+misses and lost no previously timely receipts. None of the 28 misses
+with first-hop acknowledgment toward the former child locator recovered.
+Of 155 full-size retries, all 95 with a hop at 500 ms met the deadline,
+20 of 28 with a hop appearing later met it, and none of the 32 without
+a hop at the cap did. Waiting unconditionally lost 52 deadlines.
+These results support investigating stale destination handling separately
+from route availability. They do not justify a firmware delay change.
+
 ### A second leader loss after withdrawal
 
 The [second isolation test](tests/manager_second.py) continues the

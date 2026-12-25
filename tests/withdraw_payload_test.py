@@ -52,14 +52,16 @@ def replay(text, delay=0, control=None, *, change=None, size=1232, mode=None):
     return check(log, size, mode or (f"stop-retry-{delay}" if delay else "stop-now"), control)
 
 
-def mixed(order, mode):
-    """Two consecutive losses. Both retries have opposite ID parity to their parent."""
+def mixed(order, mode, *, full_arrival=0, polls=()):
+    """Vary the full-size reply and inject the supplied route observations."""
     odd, even = (0, 1232) if order == "small-first" else (1232, 0)
     fixed = {"stop-now": 0, "stop-retry-500": 500, "stop-retry-900": 900}
-    delays = (fixed[mode],) * 2 if mode in fixed else ((900, 500) if not odd else (500, 900))
-    text = transcript(0, 0, following=0).replace("bytes=1232", f"bytes={order}").replace(
+    full_delay = 750 if mode == "stop-wait-fixed" else 500
+    text = transcript(0, full_arrival if odd else 0, following=full_arrival if even else 0)
+    text = text.replace("bytes=1232", f"bytes={order}").replace(
         "prepare mode=stop-now", f"prepare mode={mode}")
     lines = []
+    attempts = 0
     for line in text.splitlines():
         lines.append(line)
         if not line.startswith("return_probe "):
@@ -69,14 +71,22 @@ def mixed(order, mode):
         lines.append(f"withdraw_frame id={rid} bytes={size}")
         if mode == "stop-now" or rid not in (151, 152):
             continue
-        extra = END + rid - 150
-        sent = (rid-1)*1000 + delays[rid-151]
-        lines.extend([f"retry_route id={extra} peer=3072 survivor=1024 link=1 hop=3072",
+        hop = 3072
+        if size and mode == "stop-wait":
+            for index, hop in enumerate(polls):
+                full_delay = 500 + 25*index
+                lines.append(f"withdraw_wait id={rid} ms={(rid-1)*1000+full_delay} peer=3072 hop={hop}")
+        if size and full_arrival:
+            continue
+        attempts += 1
+        extra = END + attempts
+        sent = (rid-1)*1000 + fixed.get(mode, full_delay if size else 900)
+        lines.extend([f"retry_route id={extra} peer=3072 survivor=1024 link={int(hop == 3072)} hop={hop}",
                       f"resend id={extra} ms={sent} ingress=A a=3072 b=3072",
                       f"withdraw_frame id={extra} bytes={size}",
                       f"repeat id={extra} parent={rid} arrival_ms={sent+20} via=A peer_ms={sent+10}"])
     if mode != "stop-now":
-        lines.append(f"retry delay_ms={fixed.get(mode, 0)} attempts=2")
+        lines.append(f"retry delay_ms={fixed.get(mode, 0)} attempts={attempts}")
     return "\n".join(lines)
 
 
@@ -132,6 +142,72 @@ class MixedRetry(unittest.TestCase):
                 self.assertEqual(text.count(old), 1)
                 with self.assertRaises(RuntimeError):
                     replay(text.replace(old, new), control=control, size=order, mode=mode)
+
+
+class WaitRetry(unittest.TestCase):
+    def trial(self, mode, *, polls=(), arrival=0, order="large-first", change=None):
+        control = replay(mixed(order, "stop-now", full_arrival=arrival), size=order)[0]
+        text = mixed(order, mode, full_arrival=arrival, polls=polls)
+        return replay(text, control=control, size=order, mode=mode, change=change)[1:]
+
+    def test_child_at_first_poll_retries_immediately(self):
+        def promote(text):
+            text = text.replace("router_peer ms=140000", "router_peer ms=150501")
+            for i in range(141, 144):
+                text = text.replace(f"mapping id={i} ", f"mapping id={i+11} ")
+            return text.replace("peer=3072 survivor=1024 link=1 hop=3072", "child=1025 survivor=1024", 1)
+
+        order, mode = "large-first", "stop-wait"
+        control = replay(promote(mixed(order, "stop-now")), size=order)[0]
+        text = promote(mixed(order, mode))
+        _, counts, times = replay(text, control=control, size=order, mode=mode)
+        self.assertEqual(times, [520, 920])
+        self.assertEqual(counts["before_promotion"], 1)
+        with self.assertRaises(RuntimeError):
+            replay(text + "\nwithdraw_wait id=151 ms=150500 peer=3072 hop=3072",
+                   control=control, size=order, mode=mode)
+
+    def test_cap_and_first_valid_hop(self):
+        for order in ("small-first", "large-first"):
+            for polls, elapsed in (([65534]*11, 770), ([3072], 520), ([65534, 65534, 1024], 570)):
+                with self.subTest(order=order, polls=polls):
+                    counts, times = self.trial("stop-wait", polls=polls, order=order)
+                    self.assertEqual(times, [elapsed, 920] if order == "large-first" else [920, elapsed])
+                    self.assertEqual(counts["rescued"], 2)
+        self.assertEqual(self.trial("stop-wait-fixed")[1], [770, 920])
+
+    def test_arrival_suppresses_poll_and_retry(self):
+        for arrival, count in ((499, 0), (500, 0), (501, 1), (525, 1), (750, 10)):
+            with self.subTest(arrival=arrival):
+                counts, times = self.trial("stop-wait", polls=[65534]*count, arrival=arrival)
+                self.assertEqual(times, [920])
+                self.assertEqual(counts["size_1232_retries"], 0)
+                with self.assertRaises(RuntimeError):
+                    self.trial("stop-wait", polls=[65534]*(count+1), arrival=arrival)
+        self.assertEqual(self.trial("stop-wait-fixed", arrival=750)[1], [920])
+
+    def test_invalid_poll_and_send(self):
+        row = "withdraw_wait id=151 ms=150525 peer=3072 hop=65534"
+        for replacement in ("", row + "\n" + row, row.replace("151 ", "152 "),
+                            row.replace("525", "526"), row.replace("3072", "4096"),
+                            row.replace("65534", "4096"), row.replace("65534", "1024")):
+            with self.subTest(replacement=replacement), self.assertRaises(RuntimeError):
+                self.trial("stop-wait", polls=[65534, 65534, 3072],
+                           change=lambda text: text.replace(row, replacement))
+        for mode in ("stop-wait", "stop-wait-fixed"):
+            with self.subTest(mode=mode), self.assertRaises(RuntimeError):
+                self.trial(mode, polls=[65534]*11, change=lambda text: text + "\n" + row)
+            with self.subTest(mode=mode), self.assertRaises(RuntimeError):
+                self.trial(mode, polls=[65534]*11, change=lambda text: text.replace(
+                    "ms=150750 ingress", "ms=150749 ingress"))
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-wait", polls=[65534]*10)
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-wait", polls=[1024], change=lambda text: text.replace(
+                "link=0 hop=1024", "link=1 hop=3072"))
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-wait", polls=[3072], change=lambda text: text +
+                       "\nwithdraw_wait id=152 ms=151500 peer=3072 hop=3072")
 
 
 class EarlyRetry(unittest.TestCase):
