@@ -22,7 +22,9 @@ def trial(build, seed, path, mode, order):
         raise ValueError(f"{seed=} {path=} {mode=} {order=} {result.stdout[-500:]}")
     timings = []
     for index, line in enumerate(rows[:-1]):
-        match = re.fullmatch(rf"load_round {index} (\d+) (\d+)", line)
+        large_last = bool(index % 2) != mode.startswith("reverse-")
+        final = 0 if mode == "idle" else 1232 if large_last else 8
+        match = re.fullmatch(rf"load_round {index} (\d+) (\d+) final={final}", line)
         if not match or max(map(int, match.groups())) > 1000:
             raise ValueError(f"{seed=} invalid mesh timing {line}")
         timings.append(tuple(map(int, match.groups())))
@@ -80,9 +82,54 @@ def compare(build, seeds):
     print(f"PASS  {len(seeds)} seeds, four Thread nodes, same, split and restored paths, both mesh probe orders")
 
 
+def crossover(build, seeds):
+    """Compare whole schedules with both payload assignments at each round."""
+    def summary(values):
+        values = sorted(values)
+        return (median(values), values[(95*len(values)-1)//100], max(map(abs, values)),
+                sum(v > 0 for v in values), values.count(0), sum(v < 0 for v in values))
+
+    print("paired ms median/p95/absolute max/positive/equal/negative")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for order in ("b-first", "a-first"):
+            for path in ("same", "split", "handoff"):
+                for mode in ("serial", "after", "overlap"):
+                    def paired(seed):
+                        return (trial(build, seed, path, mode, order),
+                                trial(build, seed, path, "reverse-" + mode, order))
+
+                    rows = list(pool.map(paired, seeds))
+                    # Orient each pair as large final payload minus small.
+                    delta = [[tuple((a-b) if i % 2 else (b-a) for a, b in zip(x, y))
+                              for i, (x, y) in enumerate(zip(base[0], swapped[0]))]
+                             for base, swapped in rows]
+                    maxima = [max(pair[slot] for row in rows for run in row for pair in run[0])
+                              for slot in (0, 1)]
+                    expired = sum(run[1][2] for row in rows for run in row)
+                    print(order, path, mode, "max", *maxima, "expired", expired, flush=True)
+                    groups = {"all": range(10)}
+                    if path == "handoff":
+                        for j, phase in enumerate(("out", "back")):
+                            index = 3 + 4*j
+                            groups[phase] = [index]
+                            groups[phase + "-next"] = [index+1]
+                            # Both transition rounds are odd. Extra post-demotion
+                            # pings keep their full size under either schedule.
+                            changes = [(a[2][j], b[2][j]) for a, b in rows]
+                            print(phase, "selection changes by demotion",
+                                  sum((a[0] <= 10000) != (b[0] <= 10000) for a, b in changes),
+                                  "wired deltas", *(summary(a[k]-b[k] for a, b in changes) for k in (3, 4)))
+                    for label, indices in groups.items():
+                        print(label, "mesh deltas",
+                              *(summary(row[i][slot] for row in delta for i in indices) for slot in (0, 1)))
+    print(f"PASS  {len(seeds)} seeds, matched payload swaps across all paths and mesh orders")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("--sweep", action="store_true")
+    parser.add_argument("--crossover", action="store_true")
     args = parser.parse_args()
-    compare(args.build, range(1, 101) if args.sweep else (1, 4, 16))
+    run = crossover if args.crossover else compare
+    run(args.build, range(1, 101) if args.sweep else (1, 4, 16))

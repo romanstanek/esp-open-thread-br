@@ -407,6 +407,9 @@ The opposite probe took 36 ms. The next round passed in both directions.
 followed at one-minute intervals in rounds 2764, 2766 and 2768.
 They took 1,008, 1,005 and 1,009 ms. The intervening P4 probes took
 34–36 ms. The pattern coincides with alternating wired payload order.
+[Swapping payloads in 3,600 Nexus runs](docs/health.md#payload-order-crossover-in-nexus)
+delayed the first mesh probe under overlap. The second probe never
+exceeded 19 ms, leaving the physical delays unexplained.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.

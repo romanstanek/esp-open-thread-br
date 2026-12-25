@@ -98,8 +98,12 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     VerifyOrQuit(aFirst || !strcmp(order, cut ? "y-first" : "b-first"));
     const bool handoff = !strcmp(path, "handoff");
     const bool split = !strcmp(path, "split");
+    const char *loadMode = mode;
+    const bool reversePayloads = !cut && !strncmp(mode, "reverse-", 8);
+    if (reversePayloads) mode += 8;
     const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
     const bool after = !strcmp(mode, "after");
+    VerifyOrQuit(!reversePayloads || !idle);
     if (witness) VerifyOrQuit(healthy || !strcmp(mode, "detect") || !strcmp(mode, "burst") || !strcmp(mode, "partial") ||
                               !strcmp(mode, "silent") || !strcmp(mode, "forward") || !strcmp(mode, "combined") ||
                               !strcmp(mode, "ingress"));
@@ -221,10 +225,12 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         // Fixed +4000/+5500 ms except in the additional "after" control,
         // which launches the first probe as soon as the last reply exits.
         if (overlap) sim.AdvanceTime(1000);
+        // Swap only the payloads, preserving peer order and handoff timing.
+        const unsigned largePeer = (round + reversePayloads) % 2;
         for (unsigned i = 0; i < 4; ++i)
         {
             Trial &t = i < 2 ? first : second;
-            if (!idle) send(i / 2, viaA, round * 4 + i, i / 2 == round % 2 ? 1280 : 56);
+            if (!idle) send(i / 2, viaA, round * 4 + i, i / 2 == largePeer ? 1280 : 56);
             if (overlap && i == 3) forward.Start(src, dst);
             if (after && i == 3)
             {
@@ -243,7 +249,8 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         sim.AdvanceTime(1500);
         reverse.Check();
         VerifyOrQuit(Now() == start + 7000);
-        printf("load_round %u %u %u\n", round, forward.rtt, reverse.rtt);
+        printf("load_round %u %u %u final=%u\n", round, forward.rtt, reverse.rtt,
+               idle ? 0u : static_cast<unsigned>(second.bytes - 48));
         if (change)
         {
             auto &promote = (viaA ? a : b).GetInstance();
@@ -304,7 +311,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
                      x.Get<Mle::Mle>().IsRouter() && y.Get<Mle::Mle>().IsRouter());
     }
     VerifyOrQuit(aCounts.requests == 10 && aCounts.replies == 10 && bCounts.requests == 10 && bCounts.replies == 10);
-    printf("load_result %s %s %s wired=%u retries=%u cca=%u expired=%u\n", path, mode, order, wired,
+    printf("load_result %s %s %s wired=%u retries=%u cca=%u expired=%u\n", path, loadMode, order, wired,
            counter(&otMacCounters::mTxRetry) - retries, counter(&otMacCounters::mTxErrCca) - cca,
            counter(&otMacCounters::mTxDirectMaxRetryExpiry) - expired);
     return 0;

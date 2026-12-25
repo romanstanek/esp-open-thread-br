@@ -75,6 +75,7 @@ if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path openbr-wired-echo
     python3 -B tests/wired_echo.py "$build"
     python3 tests/mesh_load.py "$build"
+    python3 tests/mesh_load.py "$build" --crossover
     python3 -B tests/nexus_interval.py "$build"
     python3 -B tests/nexus_fragments.py "$build" >"$build/fragments.log"
     tail -1 "$build/fragments.log"

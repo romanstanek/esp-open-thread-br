@@ -2903,8 +2903,41 @@ the smaller RTT of 37 ms exceeded all 47 control minima. One control
 difference reached at least 10 ms. Neither RTT measures one-way
 delay. Payload order and the one-minute cadence coincide here, so
 this observation cannot separate a traffic effect from a periodic
-delay. A future controlled replay should shift payload order while
-keeping probe cadence and initiator order fixed.
+delay. The following simulation tests that distinction under controlled load.
+
+#### Payload order crossover in Nexus
+
+Run `python3 tests/mesh_load.py build-ot-radio --crossover --sweep`
+after the radio build. Each of 100 seeds runs both payload schedules
+on three paths, with two initiator orders and three timing modes from
+the [four-node load test](#four-node-forwarding-load-and-mesh-latency).
+The checker verifies the final wired payload in every round. Deltas
+subtract the small-final schedule from the large-final schedule at
+the same seed, round, path, initiator order and timing mode. Both
+peers change payload size and earlier traffic history also changes.
+After-reply mode starts a probe when the last reply exits, so that
+mode can change the first probe's start time.
+
+All 3,600 simulated runs delivered 72,000 mesh replies and 148,800
+wired replies, including four extra full-size probes per handoff run.
+No direct retry budget expired. In overlap mode the larger final
+payload increased the first mesh RTT in all 6,000 matched rounds.
+
+| Path | B first, median increase | A first, median increase |
+| --- | ---: | ---: |
+| Same | 83 ms | 79 ms |
+| Split | 79 ms | 84 ms |
+| Handoff and restoration | 80 ms | 80 ms |
+
+For each path and initiator order the first probe's median change
+was zero in serial and after-reply modes. The second probe's median
+change was zero in all modes and its largest RTT was 19 ms. In
+1,200 paired transitions, changing the payload schedule never changed
+whether both peers selected the new gateway by demotion. Mesh probes
+in rounds 3 and 7 precede promotion. Rounds 4 and 8 follow the change.
+The simulated first-probe delay does not reproduce the physical
+second-probe delays. The model omits the host and Spinel scheduling
+of the installed boards.
 
 ### Match mixed traffic to an independent Ethernet tap
 
