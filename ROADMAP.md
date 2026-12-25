@@ -114,6 +114,11 @@ After 119 seconds the same rule increased losses in four runs across
 the two timer profiles. A longer quiet period avoided those interventions
 but missed other recoveries. No automatic interface cycle is enabled.
 
+Requiring a [fresh leader advertisement from the other gateway](FAILOVER-PLAN.md#recognizing-the-other-gateway-at-reunion)
+avoided premature cycles in 800 simulated comparisons. Post-return
+misses fell from 30,445 to 24,697 against passive controls. The remaining
+losses keep this approach experimental.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from

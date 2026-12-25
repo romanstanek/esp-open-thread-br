@@ -1,6 +1,7 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "manager_transit.hpp"
 #include "manager_return.hpp"
+#include "manager_contact.hpp"
 #include "manager_silence.hpp"
 #include "manager_second.hpp"
 #endif
@@ -101,6 +102,15 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     handoff.checked = handoff.stop || handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
     const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();
+#ifdef OPENBR_CONTACT
+    observer.proof = second && !strncmp(transit, "leader-proof-", 13);
+    if (observer.proof)
+    {
+        receiver = &b.Get<Mle::Mle>();
+        observed = &observer.contact;
+        observed->origin = cut;
+    }
+#endif
     if (returning)
     {
         echo.readyA = &handoff.installed;
@@ -120,8 +130,10 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
 #ifdef OPENBR_WEIGHT_WIRE
         if (transit && (ms - 1) % 1000 == 0)
         {
+            bool stopped = echo.stoppedB;
             if (returning) handoff.Probe(a, b, peer, leader, live, echo, requests, ms - 1, stable);
             else TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
+            if (second && !stopped && echo.stoppedB) observer.contact.Pin(b, live.omr, ms-1);
         }
         if (handoff.delay && (ms - 1) % 1000 == handoff.delay)
             handoff.Retry(a, b, peer, echo, ms - 1);
@@ -204,6 +216,10 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
             printf("transit id=%u arrival_ms=%u via=%c peer_ms=%d\n", id, echo.arrived[id] ? echo.arrived[id] - cut : 0,
                    echo.via[id] ? echo.via[id] : '-', echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);
         if (second) SecondLoss(sim, a, b, peer, leader, live, handoff, requests, echo, running, transit, observer);
+#ifdef OPENBR_CONTACT
+        observed = nullptr;
+        receiver = nullptr;
+#endif
         echo.readyA = nullptr;
     }
 #endif

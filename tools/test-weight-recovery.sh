@@ -24,7 +24,7 @@ targets=(openbr-return-path openbr-weight-register openbr-weight-recovery openbr
          openbr-weight-policy-stock openbr-weight-policy openbr-weight-policy-last openbr-weight-policy-expired
          openbr-weight-policy-wire)
 managers=(openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr-manager-wire-recovery)
-cmake --build "$build" --target openbr-wire-checks "${targets[@]}" "${managers[@]}"
+cmake --build "$build" --target openbr-wire-checks "${targets[@]}" "${managers[@]}" openbr-manager-wire-contact
 "$build/openbr-wire-checks"
 
 # The existing return-path controls use Nexus's deterministic default seed.
@@ -111,4 +111,5 @@ python3 tests/manager_retry.py "$build"
 python3 tests/manager_withdraw.py "$build"
 python3 tests/manager_second.py "$build"
 python3 tests/manager_silence.py "$build"
+python3 tests/manager_contact.py "$build"
 python3 tests/manager_renumber.py "$build"

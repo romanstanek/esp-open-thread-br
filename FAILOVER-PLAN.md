@@ -3740,9 +3740,52 @@ the preferred peer address, A's routes and the last ten replies.
 Keep this experiment in Nexus. The counter cannot identify the sender
 or prove a usable two-way link. The no-cut control has normal traffic,
 not every possible quiet or asymmetric radio condition. B remains
-withdrawn from Ethernet forwarding. Before considering a device policy,
-test whether peer-specific evidence can distinguish an existing election
-from a partition change induced by the intervention itself.
+withdrawn from Ethernet forwarding. The next experiment checks for a prior
+election independently of the silence measurement.
+
+### Recognizing the other gateway at reunion
+
+On 24 December the [paired experiment](tests/manager_contact.py) repeated
+four gaps with seeds 1–100 for both profiles. At withdrawal B uses its own
+Network Data to identify the unique other publisher of the shared OMR and
+checks its medium ULA route. B remembers the direct neighbor's extended
+address locally, without logging it. In the passive controls, from reunion
+through 500 ms after the silence trigger, the pinned neighbor's frame
+counters advanced on a continuous usable link in just two runs, both at
+119 s. A new locator, lost neighbor or counter decrease resets the baseline.
+
+A [separate Nexus executable](tests/manager_contact.cmake) observes
+different-partition MLE advertisements after OpenThread's margin and
+stale partition checks, before partition comparison. The observer
+requires a route TLV and a sender matching both the pinned address and
+the advertised leader router ID. B checks at the 120 s silence trigger
+and every 100 ms for up to 500 ms. It cycles once only for an observation
+less than 100 ms old while still a childless leader on its original
+partition, with routing disabled and no native attach in progress.
+Replay checks A's role at advertisement time and matches the passive
+history through the instant before intervention. Without a cycle the
+entire probe history must match.
+
+Counts use the same board / default order and post-return window as above.
+
+| Radio gap | Cycles | Missing replies | Seeds with fewer misses |
+| --- | ---: | ---: | ---: |
+| 119 s | 0 / 3 | 7,443 / 8,265 | 0 / 3 |
+| 130 s | 56 / 52 | 3,196 / 2,731 | 54 / 50 |
+| 135 s | 64 / 67 | 594 / 519 | 62 / 65 |
+| 150 s | 42 / 30 | 898 / 1,051 | 38 / 30 |
+
+Across 800 pairs, misses fell from 30,445 to 24,697. No seed lost more
+replies. Fifteen replies took over one second. The extended 119 s
+default window still lost another 124. All 314 cycles followed A's
+promotion. This avoided early cycles but left most losses unresolved.
+Of 443 lossy runs with a trigger and no cycle, 416 logged no qualifying
+advertisement at all. Only 26 saw one between 500 ms and 5 seconds
+after the trigger. This bounds what extending the window could cover
+on these traces, without assuming that a later cycle would help.
+An advertisement alone cannot establish bidirectional connectivity or
+predict which partition OpenThread will prefer. The observer lives only
+in the build tree. No SDK source, device policy or physical result changed.
 
 ### Pausing a returning gateway in the child role
 

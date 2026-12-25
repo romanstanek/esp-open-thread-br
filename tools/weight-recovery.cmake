@@ -1,5 +1,4 @@
-# Only loaded by test-weight-recovery.sh. Both controls link the unchanged OT
-# library. Only the recovery target overrides the notifier with a generated copy.
+# Test-only overrides in separate binaries for notifier recovery and MLE observation.
 include("${CMAKE_CURRENT_LIST_DIR}/../tests/return_path.cmake")
 if(OPENBR_WEIGHT_BOARD_TIMERS)
     include("${CMAKE_CURRENT_LIST_DIR}/weight-timers.cmake")
@@ -60,15 +59,21 @@ string(REPLACE "    if (aEvents.ContainsAny(kEventThreadNetdataChanged | kEventT
     if (aEvents.ContainsAny(kEventThreadNetdataChanged | kEventThreadRoleChanged | kEventThreadChildRemoved))]=] notifier "${notifier}")
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/weight_notifier.cpp" CONTENT "@notifier@" @ONLY)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../tests/manager_contact.cmake")
+
 function(openbr_weight_recovery)
     set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
-    foreach(target openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr-manager-wire-recovery)
+    foreach(target openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr-manager-wire-recovery openbr-manager-wire-contact)
         add_executable(${target} "${root}/tests/manager_loss.cpp" "${root}/main/election.cpp")
         target_link_libraries(${target} PRIVATE ot-nexus-platform)
         target_include_directories(${target} PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
         if(target MATCHES "recovery$")
             target_sources(${target} PRIVATE "${CMAKE_BINARY_DIR}/weight_notifier.cpp")
             target_compile_definitions(${target} PRIVATE OPENBR_WEIGHT_RECOVERY=1)
+        endif()
+        if(target MATCHES "wire-contact$")
+            target_sources(${target} PRIVATE "${CMAKE_BINARY_DIR}/manager_contact.cpp")
+            target_compile_definitions(${target} PRIVATE OPENBR_CONTACT=1)
         endif()
         if(target MATCHES "manager-wire")
             target_compile_definitions(${target} PRIVATE OPENBR_WEIGHT_WIRE=1)

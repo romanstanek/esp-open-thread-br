@@ -301,6 +301,10 @@ int main(int argc, char **argv)
         {
             VerifyOrQuit(!transit && i + 1 < argc);
             transit = argv[++i];
+#ifdef OPENBR_CONTACT
+            if (!strcmp(transit, "leader-proof-119") || !strcmp(transit, "leader-proof-130") ||
+                !strcmp(transit, "leader-proof-135") || !strcmp(transit, "leader-proof-150")) continue;
+#endif
             VerifyOrQuit(!strcmp(transit, "keep") || !strcmp(transit, "withdraw") ||
                          !strcmp(transit, "staged") || !strcmp(transit, "promote") ||
                          !strcmp(transit, "fixed-return") || !strcmp(transit, "checked-return") ||
