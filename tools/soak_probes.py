@@ -59,7 +59,7 @@ def elapsed_ms(start, end, completed):
     return delta.total_seconds() * 1000
 
 
-def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, index=None):
+def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, index=None, lost_first=False):
     source, target = read(stream, rf"PING6\({size+48}=40\+8\+{size} bytes\) {IP} --> {IP}")
     source, target = IPv6Address(source), IPv6Address(target)
     require_routed_pair(source, target)
@@ -70,7 +70,7 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
     replies = {}
     arrivals = []
     elapsed = 0
-    for i in range(2):
+    for i in range(1 if lost_first else 2):
         stamp, line = read(stream, rf"{STAMP} (.+)")
         if not i and line == "Request timeout for seq 0":
             timeout = check_stamp(stamp, completed)
@@ -105,16 +105,20 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
         replies[seq] = float(ms)
         times.append(float(ms))
         stamps.append(stamp)
-    spacing = elapsed_ms(*arrivals, completed)
-    require(0 <= spacing < 17000)
-    if timeout is None:
-        # Infer send spacing from reply timestamps and RTTs. ping6 sends
-        # one second apart. Allow 5 ms output skew and scheduling delays.
-        require(995 <= spacing + replies[0] - replies[1])
-    # The 17 s process budget begins before send 0, even if a timeout
-    # notice appears or reply 0 arrives last. Compare whole microseconds.
-    tail_ms = elapsed_ms(seq0_arrival, arrivals[-1], completed)
-    require(round(tail_ms * 1000) + round(replies[0] * 1000) < 17_000_000)
+    if lost_first:
+        require(timeout is not None and set(replies) == {1} and elapsed < 16000)
+        require(earliest is None or (timeout - earliest).total_seconds() >= 0.995)
+    else:
+        spacing = elapsed_ms(*arrivals, completed)
+        require(0 <= spacing < 17000)
+        if timeout is None:
+            # Infer send spacing from reply timestamps and RTTs. ping6 sends
+            # one second apart. Allow 5 ms output skew and scheduling delays.
+            require(995 <= spacing + replies[0] - replies[1])
+        # The 17 s process budget begins before send 0, even if a timeout
+        # notice appears or reply 0 arrives last. Compare whole microseconds.
+        tail_ms = elapsed_ms(seq0_arrival, arrivals[-1], completed)
+        require(round(tail_ms * 1000) + round(replies[0] * 1000) < 17_000_000)
     # A time of day can recur on later days. Check both timestamps together.
     key = (target, *stamps, *times)
     require(key not in seen)
@@ -122,6 +126,11 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
     read(stream, "")
     (footer,) = read(stream, rf"--- {IP} ping6 statistics ---")
     require(IPv6Address(footer) == target)
+    if lost_first:
+        read(stream, r"2 packets transmitted, 1 packets received, 50\.0% packet loss")
+        stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/(?:nan|0\.000) ms")
+        require(all(float(value) == replies[1] for value in stats))
+        return source, target, False, (None, replies[1]), arrivals[-1]
     read(stream, r"2 packets transmitted, 2 packets received, 0\.0% packet loss")
     stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/([0-9]{{1,6}}\.\d{{3}}|nan) ms")
     if stats[3] == "nan":
@@ -189,7 +198,8 @@ def by_payload_order(rounds, slow, slow_mesh, losses):
 
 
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
-                  round_starts=None, latency=False, boundary=None, mesh_losses=None, mesh_rtts=None):
+                  round_starts=None, latency=False, boundary=None, mesh_losses=None, mesh_rtts=None,
+                  wired_losses=None):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
@@ -201,6 +211,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     Diagnostic only: mesh_losses maps zero-based rounds to the exact set of
     failed directions ("m" from MP10, "p" from P4). A loss requires a complete
     CLI timeout record. Unobserved boundary sequences are returned as None.
+    In prefix-only diagnostics wired_losses identifies first-ping losses by
+    round and scheduled peer/payload key. Sequence 1 must still arrive.
     An empty mesh_rtts list receives (MP10, P4) RTTs in ms by sender, with
     None for each validated timeout, only after the whole replay succeeds.
     """
@@ -210,6 +222,13 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         raise ValueError("expected a positive number of probe rounds")
     require(mesh_rtts is None or (isinstance(mesh_rtts, list) and not mesh_rtts))
     validated = [] if mesh_rtts is not None else None
+    if wired_losses is not None:
+        require(prefix_only and boundary is None and isinstance(wired_losses, dict))
+        for i, keys in wired_losses.items():
+            require(type(i) is int and 0 <= i < rounds and isinstance(keys, set) and keys)
+            require(keys <= ({"s8", "w1232"} if i % 2 else {"s1232", "w8"}))
+    wired_losses = wired_losses or {}
+    missing_wired = []
     if mesh_losses is None:
         mesh_losses = {}
     require(isinstance(mesh_losses, dict) and all(
@@ -246,10 +265,17 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 earliest = round_times[index - 1] if index and completed else None
                 if round_starts is not None:
                     earliest = max(earliest or round_starts[index], round_starts[index])
+                absent = wired_losses.get(index, ())
                 host, a, first, s3, last = wired_pair(
-                    wired, sizes[0], seen, completed, earliest, nan_events=nan_events, index=index)
+                    wired, sizes[0], seen, completed, earliest, nan_events=nan_events, index=index,
+                    lost_first=f"s{sizes[0]}" in absent)
                 other, b, second, wave, final_reply = wired_pair(
-                    wired, sizes[1], seen, completed, last if completed else None, nan_events=nan_events, index=index)
+                    wired, sizes[1], seen, completed, last if completed else None, nan_events=nan_events, index=index,
+                    lost_first=f"w{sizes[1]}" in absent)
+                for board, size, pair in zip(("s3", "waveshare"), sizes, (s3, wave)):
+                    if pair[0] is None:
+                        missing_wired.append(dict(round=index, board=board, payload=size, seq=0,
+                                                  other_seq_ms=pair[1]))
                 timeouts += first + second
                 lost = mesh_losses.get(index, ())
                 c, previous[0], mp = mesh_echo(mesh, previous[0], lost="m" in lost)
@@ -277,9 +303,9 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 if latency:
                     for peer, size, pair, notice in zip(("s3", "waveshare"), sizes,
                                                          (s3, wave), (first, second)):
-                        timings[f"wired_{peer}_{size}"].extend(pair)
+                        timings[f"wired_{peer}_{size}"].extend(t for t in pair if t is not None)
                         for seq, ms in enumerate(pair):
-                            if ms >= 1000:
+                            if ms is not None and ms >= 1000:
                                 event = dict(round=index, peer=peer, payload=size, seq=seq, rtt_ms=ms,
                                              pair_timeout_notice=notice, other_seq_ms=pair[1-seq])
                                 if mp is not None:
@@ -306,6 +332,11 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     result = dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds - len(losses),
                   wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
                   wired_interim_timeouts=timeouts)
+    if missing_wired:
+        result["wired_losses"] = missing_wired
+        result["wired_replies"] -= len(missing_wired)
+        for event in missing_wired:
+            result[f"wired_{event['payload']}_replies"] -= 1
     if losses:
         result["mesh_losses"] = losses
     if nan_events:

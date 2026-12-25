@@ -304,17 +304,21 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 43 hours 45 minutes the four boards had 526 samples
-with no reported health issues. All 21,000 wired replies arrived through
-MP10, including three that took at least one second. Of 10,500 mesh
-probes, 10,499 returned. In round 2762 the P4 CLI
+zero-loss check. After 44 hours 5 minutes, 530 health samples covered
+21,159 of 21,160 wired replies and 10,579 of 10,580 mesh replies.
+[Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
+first full-size Waveshare reply. In the same five-minute interval
+MP10 counted 40 requests and 39 replies, and Waveshare recorded one
+IPv6 receive error. The second full-size reply took 466.663 ms.
+
+In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.
 
-Both physical timeouts used non-locator destinations. In 200 Nexus
+Both physical mesh timeouts used non-locator destinations. In 200 Nexus
 runs with the [ESP-IDF echo handling mode](docs/health.md#local-echo-reply-outcomes),
 OpenThread skipped automatic handling for a mesh-local EID even when
 a simulated host replied successfully. Future captures should check

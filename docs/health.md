@@ -2099,6 +2099,39 @@ health interval. Only replies contribute to latency. Missing records,
 mismatches and wired losses still fail replay. This option exits 1 on
 valid diagnostic data and cannot qualify either stage.
 
+#### First wired ping loss
+
+For a live diagnostic when the first ping in a wired pair is lost,
+run the following against the original capture.
+
+```sh
+python3 tools/soak_report.py soak private/soak --progress --diagnose-loss --diagnose-wired
+```
+
+Require the scheduled board and payload to be marked false, an explicit
+sequence 0 timeout, a timed sequence 1 reply from that target, a 50%
+loss footer and matching single-reply statistics. In each affected
+interval the gateways must account for every request, zero denials
+and exactly the corresponding reply shortfall. The report lists these
+events under `probes.wired_losses`. Only received echoes contribute to
+latency. A valid diagnostic exits 1 with `passed=false`. Incomplete or
+contradictory evidence exits 2. This option cannot qualify a completed
+run or supply the boundary for endurance.
+
+On the physical soak started 23 December, Waveshare's 1,232-byte
+payload in round 5259 produced that sequence. The second reply took
+466.663 ms. Between samples 525 and 526, MP10 counted 40 requests
+and 39 replies, P4 counted neither, and Waveshare's `ip_rx_err`
+rose by one. In the local SDK, `otThreadGetIp6Counters` reads the
+mesh forwarder counters. The receive failure increments at IPv6
+reassembly drops, including timeout, list clearing or removal of an
+unsecured message under buffer pressure. The five-minute counter
+delta cannot identify the packet or distinguish these causes. The
+interval had no MAC counter coverage. A future bench capture should
+correlate fragment receipt and reassembly drops with the host sequence.
+
+#### Completed mesh loss diagnosis
+
 After a 48-hour collector closes with exactly one mesh timeout, run
 `python3 tools/soak_report.py soak private/soak --closed-loss`.
 This checks all 5,760 rounds, the closing sample and completion footer

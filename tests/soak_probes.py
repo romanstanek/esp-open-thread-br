@@ -16,7 +16,8 @@ W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
 M = mesh("fd33::1", 65535) + mesh("fd33::2", 8) + mesh("fd33::1", 0) + mesh("fd33::2", 9)
 
 
-def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None, mesh_rtts=None):
+def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None, mesh_rtts=None,
+           wired_losses=None):
     if w is None:
         (root / "wired.txt").unlink()
     else:
@@ -24,7 +25,7 @@ def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None, 
     (root / "mesh.txt").write_text(m)
     try:
         verify_probes(root, rounds, round_times=times, prefix_only=prefix_only, mesh_losses=mesh_losses,
-                      mesh_rtts=mesh_rtts)
+                      mesh_rtts=mesh_rtts, wired_losses=wired_losses)
     except ValueError as error:
         assert not any(token in str(error) for token in ("PRIVATE", "fd11", "fd22", "fd33", str(root)))
         return
@@ -273,6 +274,65 @@ with tempfile.TemporaryDirectory() as tmp:
         reject(w=bad, times=valid)
     reject(w=recovered.replace("01.005000", "01.025000"))
     print("PASS  recovered macOS timeouts require both timed replies and a consistent summary")
+    # A missing first reply is diagnostic evidence only when declared for
+    # this exact round, peer and payload. The second ping still has an RTT.
+    pair = wired(32, "fd22::2", 1232)
+    timeout = "12:00:33.005000 Request timeout for seq 0\n"
+    last = "12:00:33.037000 1240 bytes from fd22::2, icmp_seq=1 hlim=254 time=32.000 ms\n"
+    gap = pair.replace("".join(pair.splitlines(keepends=True)[1:3]), timeout + last)
+    gap = gap.replace("2 packets received, 0.0%", "1 packets received, 50.0%")
+    gap = gap.replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
+    declared = {1: {"w1232"}}
+    for spread in ("nan", "0.000"):
+        (root / "wired.txt").write_text(W.replace(pair, gap.replace("nan", spread)))
+        stats = verify_probes(root, 2, round_times=valid, prefix_only=True, wired_losses=declared)
+        assert stats["wired_replies"] == 7 and stats["mesh_replies"] == 4
+        assert stats["wired_8_replies"] == 4 and stats["wired_1232_replies"] == 3
+        assert stats["wired_interim_timeouts"] == 0
+        loss, = stats["wired_losses"]
+        assert (loss["round"], loss["board"], loss["payload"], loss["seq"]) == (1, "waveshare", 1232, 0)
+        assert loss["other_seq_ms"] == 32
+        assert not any(addr in str(stats) for addr in ("fd11", "fd22", "fd33"))
+        timed = verify_probes(root, 2, round_times=valid, prefix_only=True, wired_losses=declared, latency=True)
+        assert timed["latency"]["wired_waveshare_1232"] == latency_summary([32.0])
+        assert timed["wired_at_least_1s"] == 0
+    boundary = {}
+    try:
+        verify_probes(root, 2, prefix_only=True, wired_losses=declared, boundary=boundary)
+    except ValueError:
+        assert not boundary
+    else:
+        raise AssertionError("diagnostic loss published a transition boundary")
+    reject(w=W.replace(pair, gap))
+    reject(w=W.replace(pair, gap), wired_losses=declared)
+    reject(w=W, prefix_only=True, wired_losses=declared)
+    for bad in (None, {}, [], {True: {"w1232"}}, {-1: {"w1232"}}, {2: {"w1232"}},
+                {1: set()}, {1: "w1232"}, {1: {"w8"}}, {1: {"s1232"}}, {0: {"w1232"}},
+                {1: {"w1232", "s8"}}, {1: {"w1232", "unknown"}}):
+        reject(w=W.replace(pair, gap), prefix_only=True, wired_losses=bad)
+    for bad in (
+        gap.replace(timeout, ""), gap.replace(timeout, timeout * 2),
+        gap.replace("for seq 0", "for seq 1"), gap.replace("icmp_seq=1", "icmp_seq=0"),
+        gap.replace(timeout + last, last + timeout), gap.replace("33.005000", "33.100000"),
+        gap.replace("33.037000", "33.047000"),
+        # The missing seq 0 must have fit after the preceding pair ended at 31 s.
+        gap.replace("33.005000", "31.994999").replace("33.037000", "32.026999"),
+        gap.replace(last, ""), gap.replace(last, last * 2), gap.replace("from fd22::2", "from fd22::1"),
+        gap.replace("1240 bytes", "16 bytes"), gap.replace("2 packets transmitted", "1 packets transmitted"),
+        gap.replace("1 packets received", "2 packets received"), gap.replace("50.0%", "0.0%"),
+        gap.replace("time=32.000", "time=31.999"), gap.replace("nan", "0.001"),
+        gap.replace("nan", "NaN"), gap.replace("nan", "inf"), gap[:-1],
+    ):
+        reject(w=W.replace(pair, bad), times=valid, prefix_only=True, wired_losses=declared)
+    for index in range(3):
+        fields = ["32.000"] * 3
+        fields[index] = "32.001"
+        bad = gap.replace("32.000/32.000/32.000", "/".join(fields))
+        reject(w=W.replace(pair, bad), prefix_only=True, wired_losses=declared)
+    # Include the first send interval in the 17 s ping6 process limit.
+    overrun = gap.replace("33.037000", "49.005000").replace("32.000", "16000.000")
+    reject(w=W.replace(pair, overrun), prefix_only=True, wired_losses=declared)
+    print("PASS  declared wired loss requires exact diagnostic timeout, remaining echo and summary")
     reject(w=W[:-1], prefix_only=True)
     reject(m=M[:-1], prefix_only=True)
     reject(rounds=1, m=M.replace("Done", "Error", 1), prefix_only=True)

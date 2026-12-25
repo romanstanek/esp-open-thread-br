@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -73,6 +74,57 @@ for i, key, value in [(0, "interval", 15), (0, "utc", "2026-12-22T23:59:45"),
     changed[i] = json.dumps(dict(json.loads(raw[i]), **{key: value}))
     reject(timeline, changed, "smoke")
 reject(timeline, [raw[0].replace("{", '{"span": 60,', 1)] + raw[1:], "smoke")
+
+
+def wired_timeline_cases():
+    # Include both halves of the alternating schedule and the closing sample.
+    def capture(**results):
+        lines = [line + "\n" for line in raw]
+        odd = json.loads(lines[4])
+        assert odd["probes"] == 1
+        odd["results"].update(results)
+        lines[4] = json.dumps(odd) + "\n"
+        return lines
+
+    for failed, expected in (({}, {}), ({"w1232": False}, {1: {"w1232"}})):
+        mesh, wired = {}, {}
+        _, _, samples, rounds = timeline(capture(**failed), "smoke", progress=True,
+                                         mesh_losses=mesh, wired_losses=wired)
+        assert samples == [4, 34, 67] and len(rounds) == 2
+        assert mesh == {} and wired == expected
+
+    both = capture(m=False, s8=False, w1232=False)
+    even = json.loads(both[2])
+    even["results"].update(p=False, s1232=False, w8=False)
+    both[2] = json.dumps(even) + "\n"
+    mesh, wired = {}, {}
+    timeline(both, "smoke", progress=True, mesh_losses=mesh, wired_losses=wired)
+    assert mesh == {0: {"p"}, 1: {"m"}}
+    assert wired == {0: {"s1232", "w8"}, 1: {"s8", "w1232"}}
+    # No attribution for an unfinished interval, even with a complete probe row.
+    mesh, wired = {}, {}
+    timeline(both[:5], "smoke", progress=True, mesh_losses=mesh, wired_losses=wired)
+    assert mesh == {0: {"p"}} and wired == {0: {"s1232", "w8"}}
+
+    lines = capture(w1232=False)
+    reject(timeline, lines, "smoke")
+    reject(lambda: timeline(lines, "smoke", progress=True))
+    reject(lambda: timeline(lines, "smoke", progress=True, mesh_losses={}))
+    reject(lambda: timeline(capture(), "smoke", wired_losses={}))
+    reject(lambda: timeline(capture(), "smoke", progress=True, wired_losses={}))
+    reject(lambda: timeline(capture(), "smoke", progress=True, mesh_losses={}, wired_losses={1: {"w1232"}}))
+    closed = list(events("soak"))
+    closed[2] = closed[2].replace('"m": true', '"m": false')
+    closed[-1] = closed[-1].replace('"probe_anomalies": 0', '"probe_anomalies": 1')
+    reject(lambda: timeline(closed, "soak", closed_loss=True, mesh_losses={}, wired_losses={}))
+    omitted = capture()
+    omitted[4] = omitted[4].replace(', "w1232": true', '')
+    for invalid in (omitted, capture(w1232=0), capture(w1232=None), capture(w1232="false"),
+                    capture(w8=False), capture(s1232=False), capture(unknown=False)):
+        reject(lambda: timeline(invalid, "smoke", progress=True, mesh_losses={}, wired_losses={}))
+
+
+wired_timeline_cases()
 
 
 def transport(board):
@@ -536,6 +588,41 @@ def exercise_mesh_loss(root, follow):
     capture(losses, timeline_only=True)
     reject(replay)
     print("PASS  mesh losses require matching timeline and raw commands and cannot qualify a run")
+
+    # Round 19 closes the second interval. Keep both mesh losses.
+    capture(losses)
+    rows = timeline_path.read_text().splitlines(keepends=True)
+    assert json.loads(rows[-2])["probes"] == 19
+    rows[-2] = rows[-2].replace('"w1232": true', '"w1232": false')
+    timeline_path.write_text("".join(rows))
+    lan = root / "wired.txt"
+    pairs = lan.read_text().split("PING6(", 41)
+    pair = pairs[40].splitlines(keepends=True)
+    pair[1] = pair[2].split()[0] + " Request timeout for seq 0\n"
+    pair[2] = pair[2].replace(".000019 ", ".032019 ")
+    pair[5] = pair[5].replace("2 packets received, 0.0%", "1 packets received, 50.0%")
+    pair[6] = pair[6].replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
+    pairs[40] = "".join(pair)
+    lan.write_text("PING6(".join(pairs))
+
+    def diagnostic():
+        return report(root, follow, "endurance", progress=True, diagnose_loss=True, diagnose_wired=True)
+
+    reject(diagnostic)  # full reply counters still present
+    gateway = root / "mp10.log"
+    before = gateway.read_text()
+    last = re.findall(r" replies=(\d+) denied=", before)[-1]
+    for deficit in (2, 1):
+        gateway.write_text(before.replace(f" replies={last} denied=", f" replies={int(last)-deficit} denied="))
+        if deficit == 2:
+            reject(diagnostic)
+    reject(replay)
+    result = diagnostic()
+    assert result["diagnostic_only"] and not result["passed"]
+    assert result["probes"]["wired_replies"] == 79 and result["probes"]["mesh_replies"] == 38
+    loss, = result["probes"]["wired_losses"]
+    assert loss["sample_bounds"] == [1, 2] and loss["interval_forwarding"]["mp10"]["replies"] == 39
+    print("PASS  wired loss requires matching raw ping, timeline and gateway reply deficit")
 
 
 with tempfile.TemporaryDirectory() as tmp:

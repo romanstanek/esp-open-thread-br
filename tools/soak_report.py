@@ -35,7 +35,11 @@ def expected_probe_results(index):
             "w1232" if index % 2 else "w8": True}
 
 
-def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None, closed_loss=False):
+def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None, closed_loss=False,
+             wired_losses=None):
+    require(wired_losses is None or (progress and mesh_losses == {} and wired_losses == {}
+                                      and wired_losses is not mesh_losses and interrupted is None),
+            "wired diagnostics require standalone progress with separate loss records")
     if closed_loss:
         require(mode == "soak" and not progress and interrupted is None and mesh_losses == {},
                 "closed loss requires a complete soak")
@@ -59,6 +63,11 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None,
             if missing:
                 mesh_losses[expected["probes"]] = missing
                 expected["results"].update(dict.fromkeys(missing, False))
+            if wired_losses is not None:
+                failed = {k for k in expected["results"] if k[0] in "sw" and record["results"].get(k) is False}
+                if failed:
+                    wired_losses[expected["probes"]] = failed
+                    expected["results"].update(dict.fromkeys(failed, False))
         # JSON booleans compare equal to integers in Python.
         require(json.dumps(record, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "unexpected timeline event or unsuccessful probe")
@@ -217,7 +226,7 @@ FIELDS = {
 }
 
 
-def forwarding(traces, interval, path_deltas=None):
+def forwarding(traces, interval, path_deltas=None, *, wired_losses=None):
     identities = [v[0] for v in traces.values()]
     require(len({node[0] for node, _, _, _ in identities}) == 4 and
             len({node[1] for node, _, _, _ in identities}) == 1 and
@@ -229,8 +238,14 @@ def forwarding(traces, interval, path_deltas=None):
         rows = traces[board][1]
         changes[board] = [[b - a for a, b in zip(first, last)] for first, last in zip(rows, rows[1:])]
     expected = 4 * (interval // 30)
+    # This diagnostic covers only the observed pattern of all requests
+    # forwarded and a matching shortfall in replies in the same interval.
+    shortfalls = {}
+    for i, keys in (wired_losses or {}).items():
+        sample = i // (interval // 30) + 1
+        shortfalls[sample] = shortfalls.get(sample, 0) + len(keys)
     for index, pair in enumerate(zip(*changes.values()), 1):
-        require(list(map(sum, zip(*pair))) == [expected, expected, 0],
+        require(list(map(sum, zip(*pair))) == [expected, expected - shortfalls.get(index, 0), 0],
                 f"forwarding counters disagree with workload at interval {index}")
     if path_deltas is not None:
         path_deltas.update(changes)
@@ -253,7 +268,11 @@ def mesh_observations(echo, index, per_sample, losses):
 
 
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
-           diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None, closed_loss=False):
+           diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None, closed_loss=False,
+           diagnose_wired=False):
+    require(not diagnose_wired or (progress and diagnose_loss and boundary is None and not closed_loss),
+            "wired diagnostics require standalone progress and loss diagnostics")
+    wired = {} if diagnose_wired else None
     require(not closed_loss or (mode == "soak" and not progress and boundary is None),
             "closed loss requires a standalone completed soak")
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
@@ -263,7 +282,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
         start, end, samples, rounds = timeline(stream, mode, progress=progress, mesh_losses=losses,
-                                              closed_loss=closed_loss)
+                                              closed_loss=closed_loss, wired_losses=wired)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac, radio, ip, echo = {}, {}, {}, {}
@@ -282,14 +301,14 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     per_sample = interval // 30
     starts = [start + timedelta(seconds=i * 30 if i % per_sample else samples[i // per_sample])
               for i in range(len(rounds))]
-    totals = forwarding(traces, interval, path_deltas)
+    totals = forwarding(traces, interval, path_deltas, wired_losses=wired)
     validated = [] if mesh_rtts is not None else None
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
-                           boundary=boundary, mesh_losses=losses, mesh_rtts=validated)
+                           boundary=boundary, mesh_losses=losses, mesh_rtts=validated, wired_losses=wired)
     # Poll deltas describe the whole interval, never a single packet path.
     for event in chain(probes["slowest_wired_at_least_1s"], probes["slowest_mesh_at_least_1s"],
-                       probes.get("mesh_losses", [])):
+                       probes.get("mesh_losses", []), probes.get("wired_losses", [])):
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
         event["interval_ip"] = {board: ip[board][i] for board in PROFILES}
@@ -421,6 +440,8 @@ def main():
                         help="diagnostic only, through the most recent completed health sample")
     parser.add_argument("--diagnose-loss", action="store_true",
                         help="include corroborated mesh timeouts in standalone --progress diagnostics")
+    parser.add_argument("--diagnose-wired", action="store_true",
+                        help="with --progress --diagnose-loss, verify first-ping losses and gateway reply deficits")
     parser.add_argument("--closed-loss", action="store_true",
                         help="diagnose one confirmed mesh timeout in a completed standalone 48-hour soak")
     parser.add_argument("--wait-sample", action="store_true",
@@ -434,6 +455,8 @@ def main():
         parser.error("--closed-loss requires a standalone completed soak")
     if args.diagnose_loss and (not args.progress or args.followed_by):
         parser.error("--diagnose-loss requires standalone --progress")
+    if args.diagnose_wired and not args.diagnose_loss:
+        parser.error("--diagnose-wired requires --progress --diagnose-loss")
     if args.wait_sample and not args.progress:
         parser.error("--wait-sample requires --progress")
 
@@ -442,7 +465,7 @@ def main():
             return transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
                               progress=args.progress)
         return report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf,
-                      diagnose_loss=args.diagnose_loss, closed_loss=args.closed_loss)
+                      diagnose_loss=args.diagnose_loss, closed_loss=args.closed_loss, diagnose_wired=args.diagnose_wired)
 
     try:
         result = diagnostic(args.followed_by or args.directory, replay) if args.wait_sample else replay()
