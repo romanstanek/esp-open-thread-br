@@ -142,6 +142,16 @@ class Replay(unittest.TestCase):
     def verify(self):
         return trial.verify(self.root, pub.SERVERS, pub.PEERS, self.root, links, browser)
 
+    def test_standalone_coverage(self):
+        result = self.verify()
+        self.assertNotIn("prewithdraw_checked", result)
+        self.assertNotIn("preflight_checked", result)
+        with self.assertRaisesRegex(ValueError, "missing prewithdraw"):
+            trial.verify(self.root, pub.SERVERS, pub.PEERS, self.root, links, browser, require_prewithdraw=True)
+        (self.root / "prewithdraw").mkdir()
+        with self.assertRaisesRegex(ValueError, "missing or reused"):
+            self.verify()
+
     def test_all_phases(self):
         result = self.verify()
         self.assertEqual(result["queries"], dict(local=8, both=12, disabled=8, restored=12, withdrawn=8))

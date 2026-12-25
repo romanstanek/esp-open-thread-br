@@ -37,6 +37,14 @@ different registrations. Run them in separate sessions.
    48 simulated queries with synthetic preflight records matched to
    all four initial registrations. Live USB and LAN collection remain open.
 
+   On 25 December the retained `043dab1` fleet passed 48 simulated
+   queries with both registration snapshots and all four preflight logs
+   checked during replay. Changing the partition consistently in all
+   four second snapshots passed the previous replay and now fails.
+   Preserve the `prewithdraw/` directory and use the
+   [combined replay](srp.md#four-board-split-registration-trial) with
+   `--preflight` for the physical run.
+
    Before changing hardware, finish and preserve the endurance evidence,
    release its console reservations and follow the [factory transition checks](../README.md#compare-factory-applications-before-a-fleet-change).
    The four Backbone TMF builds already include SRP and mDNS.
@@ -513,6 +521,13 @@ AAAA lifetime. Include that lifetime in the quiet deadline. The manual
 lease-only format lacks TTL evidence.
 
 ### Correlate withdrawal with server expiry
+
+In 100 native simulations, the first surviving goodbye arrived at
+estimated expiry, one second later or three seconds later when replay
+dropped zero, one or two copies respectively. With two copies missing,
+moving the final copy one nanosecond past the three-second deadline
+failed replay. Dropping all three also failed. This exercises the
+evidence deadline and does not measure physical browser cache eviction.
 
 An immediate deregistration can produce the same Ethernet goodbye as
 silent expiry. For a manually extracted transcript use `--leases private/studio.times`

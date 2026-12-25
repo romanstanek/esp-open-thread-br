@@ -1124,6 +1124,18 @@ do not count toward physical acceptance.
 
 ### Discovery preparation on 25 December
 
+On retained `043dab1`, all 48 simulated split queries passed with
+preflight and both registration snapshots checked. Replay previously
+accepted a coherent partition change across all four pre-withdrawal
+logs. It now rejects that change, a changed boot and a coordinated
+SRP port change. A console timeout on either gateway stopped removal
+and closed the responsive gateway. The unreachable gateway still
+needed separate cleanup in simulation.
+
+In [100 simulated expiry replays](docs/discovery-trial.md#correlate-withdrawal-with-server-expiry),
+the last goodbye after two losses met the evidence deadline exactly.
+One nanosecond of added delay or loss of all copies failed the check.
+
 The retained `b42886d` fleet passed all 48 simulated split queries
 with the extra Waveshare check before lamp removal. A simulated reboot
 after the final client read stopped removal and both gateways closed

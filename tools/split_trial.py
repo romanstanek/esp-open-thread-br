@@ -15,6 +15,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
+import btmf_fleet
 from handoff_peers import qualified_candidate
 from matter_stats import _counters
 from mdns_pcap import _frames, ipv6_vlan
@@ -247,10 +248,10 @@ def phase(name, servers, peers, ports, exchange, expected, previous=None, *, for
     return count, baseline
 
 
-def registration(directory, servers, peers, root):
+def registration(directory, servers, peers, root, *, stage="registration"):
     try:
         with redirect_stdout(StringIO()):
-            return split_publishers.verify(directory / "registration", servers, peers, root)
+            return split_publishers.verify(directory / stage, servers, peers, root)
     except SystemExit as error:
         raise ValueError("fleet verification failed") from error
 
@@ -322,10 +323,46 @@ def router_specs(links, peers):
             for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
 
 
-def verify(directory, servers, peers, root, links, browser, *, report_sha256=None):
+def check_preflight(directory, root, expected):
+    """Match the saved radio checks to the verified first registration on this boot."""
+    # The first four rows identify the build, radio and Thread attachment,
+    # locator and partition, and boot. Routes can change during setup.
+    paths = {board: Path(directory) / (board + ".log") for board in expected}
+    saved = {board: path.read_text() for board, path in paths.items()}
+    digests = {board: rows[0].removeprefix("app_elf_sha256=") for board, rows in expected.items()}
+    btmf_fleet.check_attachment(root, Path(directory), digests)
+    for board, rows in expected.items():
+        key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+        require(status_boot_id(rows, key), f"{board}: preflight continuity needs boot ID")
+        require(paths[board].read_text() == saved[board], f"{board}: preflight changed during check")
+        identity = [line.strip() for line in saved[board].splitlines()
+                    if line.strip().startswith(("app_elf_sha256=", "host=", "thread_router ", key + "="))]
+        require(identity == rows[:4], f"{board}: identity changed since preflight")
+
+
+def verify(directory, servers, peers, root, links, browser, *, report_sha256=None,
+           preflight=None, require_prewithdraw=False):
     candidate = qualified_candidate(root, report_sha256) if report_sha256 is not None else None
     ports = registration(directory, servers, peers, root)
     expected = identities(directory / "registration")
+    checks = {}
+    if preflight is not None:
+        check_preflight(preflight, root, expected)
+        checks["preflight_checked"] = sorted(expected)
+    # Standalone phase recordings predate the runner's second registration.
+    # Never silently downgrade a partial runner capture to that format.
+    current = directory / "prewithdraw"
+    if require_prewithdraw or preflight is not None or os.path.lexists(current):
+        require(current.is_dir() and not current.is_symlink(), "missing prewithdraw registration")
+        for board in expected:
+            log = current / (board + ".log")
+            require(log.is_file() and not log.is_symlink() and
+                    not log.samefile(directory / "registration" / log.name),
+                    f"{board}: missing or reused prewithdraw log")
+        require(registration(directory, servers, peers, root, stage="prewithdraw") == ports,
+                "SRP endpoints changed before withdrawal")
+        require(identities(current) == expected, "topology changed before withdrawal")
+        checks["prewithdraw_checked"] = sorted(expected)
     last, previous = 0, None
     windows, counts, forwarding = {}, {}, {}
     for name in PHASES:
@@ -363,7 +400,7 @@ def verify(directory, servers, peers, root, links, browser, *, report_sha256=Non
             "different Ethernet address or VLAN across captures")
     coverage = [board for board, rows in expected.items()
                 if any(row.startswith(("uart_boot_id=", "p4_boot_id=")) for row in rows)]
-    result = dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS), boot_id_checked=coverage)
+    result = dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS), boot_id_checked=coverage, **checks)
     if candidate is not None:
         require(qualified_candidate(root, report_sha256) == candidate, "candidate changed during discovery replay")
         result["candidate"] = candidate
@@ -379,11 +416,14 @@ if __name__ == "__main__":
     parser.add_argument("browser")
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--report-sha256", help="independently recorded fleet report digest")
+    parser.add_argument("--preflight", type=Path, help="match four attachment logs and require prewithdraw logs")
+    parser.add_argument("--require-prewithdraw", action="store_true", help="require the runner's second registration")
     args = parser.parse_args()
     try:
         result = verify(args.directory, list(map(split_thread.address, args.servers)),
                         list(map(split_thread.address, args.peers)), args.build_root, args.links, args.browser,
-                        report_sha256=args.report_sha256)
+                        report_sha256=args.report_sha256, preflight=args.preflight,
+                        require_prewithdraw=args.require_prewithdraw)
     except (OSError, ValueError, KeyError, RecursionError, subprocess.CalledProcessError):
         parser.exit(2, "Cannot verify split discovery evidence\n")
     print(json.dumps(result, sort_keys=True))

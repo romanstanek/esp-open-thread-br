@@ -1388,6 +1388,22 @@ the session and again before it removes the disposable registration.
 Replay checks them at both ends and returns the selected `candidate`.
 Legacy replay without the digest omits this field.
 
+For a five-phase runner session, append `--preflight "$PREFLIGHT_DIR"`
+to the replay command. Use the same four attachment logs supplied to
+the runner. This also requires the second set of publisher and server
+logs in `prewithdraw/`. To require that set without checking attachment
+logs, use `--require-prewithdraw`. The runner always requires the second
+set during final replay.
+
+Replay revalidates both client registrations and both server records,
+including the live leases, addresses and selected ports. It compares
+all four identities and both SRP ports with the initial registration.
+The report lists `prewithdraw_checked` and, when supplied, `preflight_checked`.
+Standalone phase captures without a second registration can still be
+read without either option. They lack this evidence. Any existing
+`prewithdraw/` is checked even when the options are omitted. The logs
+establish consistency, not freshness. Retain the raw console transcripts.
+
 The checker matches every response to the requested server and observer.
 The selected gateway must record DNS successes, with SRP answers for
 local data and none for remote-only lookups. The other gateway's DNS
@@ -1463,6 +1479,12 @@ cleanup to proceed. After a timeout, partial write or wrong echo,
 the adapter refuses further commands on that port. Check the affected
 board and reconcile its mDNS and registration state under exclusive
 control before resuming. Never retry an uncertain removal.
+
+In a simulated timeout on either gateway just before withdrawal, the
+runner left the lamp registered and verified mDNS shutdown on the
+responsive gateway. The other gateway remained enabled in the simulation.
+An unsynchronized console error during cleanup can follow an earlier
+timeout. Check the full error chain and both gateway states.
 
 #### Connect the separate wired browser
 

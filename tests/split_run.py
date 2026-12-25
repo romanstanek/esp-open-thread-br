@@ -208,6 +208,7 @@ class Bench:
                                    adds=self.adds, capture=self.capture, browse=self.browse,
                                    owns_lamp=self.owner, clock=self, report_sha256=report_sha256,
                                    preflight=preflight)
+            assert result["prewithdraw_checked"] == sorted(pub.DIGESTS)
             if preflight is not None:
                 assert result["preflight_checked"] == sorted(pub.DIGESTS)
             if report_sha256 is not None:
@@ -385,6 +386,31 @@ class Driver(unittest.TestCase):
             self.assertEqual(faults, [error])
             self.assertFalse(lab.active or lab.removals)
 
+    def test_gateway_timeout_preserves_other_console_for_cleanup(self):
+        for lost, live in (("mp10", "p4"), ("p4", "mp10")):
+            lab = Bench()
+            exchange = lab.exchange
+            commands = []
+
+            def respond(board, command):
+                if len(lab.queries) == 7:
+                    commands.append((board, command))
+                    if board == lost and command == "lab srp status":
+                        return None  # No prompt, so this console cannot safely be reused.
+                return exchange(board, command) or "mdns_required=0"
+
+            ports = {b: Port(b, respond) for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
+            with self.subTest(lost=lost), tempfile.TemporaryDirectory() as root:
+                framed = Consoles(ports, pub.SERVERS, Path(root) / "raw", owns_lamp=lab.owner, clock=lab)
+                with patch.object(lab, "exchange", framed), self.assertRaisesRegex(ValueError, "unsynchronized"):
+                    lab.execute()
+                self.assertEqual((len(lab.queries), lab.removals), (7, 0))
+                self.assertEqual(framed.pending, {lost})
+                self.assertEqual(lab.active, {lost})
+                self.assertEqual([cmd for b, cmd in commands if b == lost], ["lab srp status"])
+                self.assertEqual([cmd for b, cmd in commands if b == live][-2:],
+                                 ["lab srp mdns off", "lab srp status"])
+
     def test_wrong_echo_blocks_further_writes(self):
         lab = Bench()
         ports = {b: Port(b, lambda *_: "Done") for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
@@ -441,9 +467,56 @@ class Driver(unittest.TestCase):
                 elif stage == 1:
                     self.assertEqual(len(lab.queries), 7)
 
+    def test_replay_requires_both_registration_snapshots(self):
+        verify = split_trial.verify
+
+        def replay(directory, *args, **kwargs):
+            current = directory / "prewithdraw"
+            target = current / "waveshare.log"
+            if fault == "missing":
+                current.rename(directory / "incomplete")
+            elif fault in ("partial", "alias"):
+                target.unlink()
+                if fault == "alias":
+                    os.link(directory / "registration" / target.name, target)
+            else:
+                for path in current.glob("*.log"):
+                    text = path.read_text()
+                    if fault == "partition":
+                        text = text.replace("partition=42", "partition=43")
+                    elif fault == "boot" and path == target:
+                        text = text.replace(pub.boot_line("waveshare"), "uart_boot_id=0123456789abcdef")
+                    elif fault == "port":
+                        # Change both ends so this snapshot still agrees internally.
+                        text = text.replace("53532", "53533")
+                    path.write_text(text)
+            return verify(directory, *args, **kwargs)
+
+        for fault, reason in (("missing", "missing prewithdraw"), ("partial", "missing or reused"),
+                              ("alias", "missing or reused"), ("partition", "topology changed"),
+                              ("boot", "topology changed"), ("port", "SRP endpoints changed")):
+            with self.subTest(fault=fault), patch.object(split_trial, "verify", replay):
+                with self.assertRaisesRegex(ValueError, reason):
+                    Bench().execute()
+
+    def test_replay_rechecks_preflight(self):
+        verify = split_trial.verify
+
+        def replay(directory, *args, **kwargs):
+            for log in kwargs["preflight"].glob("*.log"):
+                log.write_text(log.read_text().replace("partition=42", "partition=43"))
+            return verify(directory, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(split_trial, "verify", replay), \
+                patch.object(split_trial.btmf_fleet, "read_flags", side_effect=reg.flags), \
+                patch("handoff_peers.boot_capable", return_value=True):
+            save_preflight(Path(folder), pub.DIGESTS)
+            with self.assertRaisesRegex(ValueError, "identity changed since preflight"):
+                Bench().execute(preflight=Path(folder))
+
     def test_preflight_continuity(self):
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(split_run.btmf_fleet, "read_flags", side_effect=reg.flags), \
+                patch.object(split_trial.btmf_fleet, "read_flags", side_effect=reg.flags), \
                 patch("handoff_peers.boot_capable", return_value=True):
             path = Path(folder)
             saved = save_preflight(path, pub.DIGESTS)

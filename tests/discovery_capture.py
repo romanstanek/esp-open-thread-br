@@ -120,6 +120,34 @@ def publication_boundary(times, frames, peer, leases):
         replay(limit - answer + 1)
 
 
+def expiry_boundary(times, frames, peer, leases):
+    """Drop successive native goodbyes without moving the renewal evidence."""
+    check = unittest.TestCase()
+    goodbye = [i for i, (stamp, src, _, payload) in enumerate(frames)
+               if times[5] <= stamp < times[6] and src == ROUTER
+               and {PTR, SRV, TXT, AAAA} <= {kind for _, kind, ttl, _ in records(payload) if not ttl}]
+    check.assertEqual(len(goodbye), 3)
+    stamp, remaining = next(line.split() for line in reversed(leases) if not line.endswith(" deleted"))
+    expiry = int(stamp) + int(remaining) * 10**6
+
+    def replay(lost, delay_ns=0):
+        retained = [(t + (delay_ns if i == goodbye[-1] else 0), src, dst, payload)
+                    for i, (t, src, dst, payload) in enumerate(frames) if i not in goodbye[:lost]]
+        return verify(packets(BytesIO(capture(retained))), times, ROUTER, BROWSER, peer, leases=leases)["studio"]
+
+    for lost, offset in enumerate((0, 1, 3)):
+        check.assertEqual(frames[goodbye[lost]][0], expiry + offset * SECOND)
+        studio = replay(lost)
+        check.assertEqual(studio["goodbye_minus_estimated_expiry_ms"], offset * 1000)
+        check.assertGreaterEqual(studio["renewals"], 1)
+    # The last retransmission is exactly on the inclusive evidence deadline.
+    # Once the first two are gone, even a 1 ns capture delay changes the result.
+    with check.assertRaisesRegex(ValueError, "PTR goodbye outside lease window"):
+        replay(2, 1)
+    with check.assertRaisesRegex(ValueError, "missing PTR goodbye"):
+        replay(3)
+
+
 def load_leases(path):
     return [f"{int(ms) * 10**6} {value}" for line in path.read_text().splitlines()
               if line.startswith("LEASE ") for _, ms, value in [line.split()]]
@@ -139,15 +167,21 @@ def sweep(build):
             trial = load(path)
             rows.append(loss_delays(*trial))
             local_edit_boundary(*trial)
-            publication_boundary(*trial, load_leases(path))
+            samples = load_leases(path)
+            publication_boundary(*trial, samples)
+            expiry_boundary(*trial, samples)
     for lost, delays in enumerate(zip(*rows)):
         print(f"lost={lost} first update ms min={min(delays)} median={statistics.median(delays)} max={max(delays)}")
     print("PASS  100 simulated edits with an old announcement before, tied with and after replacement")
     print("PASS  100 simulated rename trials at the 12-second publication boundary")
+    print("PASS  100 simulated expiries with 0 to 3 missing goodbyes and a 1 ns late last copy")
     print("PASS  100 simulated service updates with 0 to 3 missing announcements")
 
 
 class Trial(unittest.TestCase):
+    def test_expiry_after_lost_goodbyes(self):
+        expiry_boundary(times, frames, peer, leases)
+
     def test_local_edit_boundary(self):
         local_edit_boundary(times, frames, peer)
 
