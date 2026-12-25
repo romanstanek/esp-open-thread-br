@@ -33,25 +33,50 @@ static bool lab_echo_queue_message(const otMessage *msg, uint16_t *seq)
 /* OPENBR_ECHO_QUEUE_END */
 ]=])
     set(drain "static esp_err_t process_thread_transmit(otInstance *instance)")
+    set(prev "${code}")
     string(REPLACE "${drain}" "${helpers}\n${drain}" code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected process_thread_transmit in ${source}")
+    endif()
     set(send "            otError ot_error = otIp6Send(esp_openthread_get_instance(), msg);")
+    set(prev "${code}")
     string(REPLACE "${send}" [=[            uint16_t seq = 0;
             bool observe = lab_echo_queue_message(msg, &seq);
             otError ot_error = otIp6Send(esp_openthread_get_instance(), msg);
             if (observe) {
                 lab_echo_queue_record(seq, ot_error == OT_ERROR_NONE ? 'q' : ot_error == OT_ERROR_DROP ? 'd' : 'x');
             }]=] code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected otIp6Send call in ${source}")
+    endif()
 
     # Each failure goes to the SDK's common exit. In particular a failed
     # eventfd write leaves the message owned by the FIFO, unlike a full FIFO.
     set(admit "static esp_err_t openthread_netif_transmit(void *handle, void *buffer, size_t len)\n{")
+    set(prev "${code}")
     string(REPLACE "${admit}" "${admit}\n    uint16_t seq = 0;\n    bool observe = buffer && len == 80 && lab_echo_queue_header(buffer, &seq);\n    char stage = 'u';" code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected openthread_netif_transmit in ${source}")
+    endif()
     set(allocate "    message = otIp6NewMessage(esp_openthread_get_instance(), &settings);")
+    set(prev "${code}")
     string(REPLACE "${allocate}" "    stage = 'a';\n${allocate}" code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected otIp6NewMessage in ${source}")
+    endif()
     set(append "    ot_error = otMessageAppend(message, buffer, len);")
+    set(prev "${code}")
     string(REPLACE "${append}" "    stage = 'p';\n${append}" code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected otMessageAppend in ${source}")
+    endif()
     set(enqueue "    if (xQueueSend(s_packet_queue, &message, 0) != pdTRUE) {")
+    set(prev "${code}")
     string(REPLACE "${enqueue}" "    stage = 'f';\n${enqueue}" code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected xQueueSend in ${source}")
+    endif()
+    set(prev "${code}")
     string(REPLACE [=[    VerifyOrExit(notify_packets_pending() == ESP_OK, error = ESP_FAIL);
 
 exit:]=] [=[    stage = 'w';
@@ -62,5 +87,8 @@ exit:
     if (observe) {
         lab_echo_queue_record(seq, stage);
     }]=] code "${code}")
+    if(code STREQUAL prev)
+        message(FATAL_ERROR "Expected notify_packets_pending exit in ${source}")
+    endif()
     file(CONFIGURE OUTPUT "${output}" CONTENT "@code@" @ONLY)
 endfunction()

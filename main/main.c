@@ -213,7 +213,7 @@ static int lab_command(int argc, char **argv)
             int first = standby ? 3 : 2;
             request.automatic = argc == first + 3;
             if ((standby && !request.automatic) || (!standby && argc > 5) ||
-                mode != (request.automatic ? AUTO : MANUAL) ||
+                atomic_load(&mode) != (request.automatic ? AUTO : MANUAL) ||
                 !(request.port = service_port(argv[first + 1])) ||
                 inet_pton(AF_INET6, argv[first], request.address) != 1 ||
                 (request.automatic && inet_pton(AF_INET6, argv[first + 2], request.host) != 1)) {
@@ -238,7 +238,10 @@ static int lab_command(int argc, char **argv)
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
         bool ok = ot != NULL;
-        if (!strcmp(argv[2], "on")) ok = ok && (mode == MANUAL || mode == AUTO) && infra_btmf_on(ot);
+        if (!strcmp(argv[2], "on")) {
+            int current = atomic_load(&mode);
+            ok = ok && (current == MANUAL || current == AUTO) && infra_btmf_on(ot);
+        }
         else if (!strcmp(argv[2], "off")) lab_btmf_stop(ot);
         else if (strcmp(argv[2], "status")) ok = false;
         lab_btmf_status();
@@ -267,9 +270,10 @@ static int lab_command(int argc, char **argv)
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
-        if (!strcmp(argv[3], "on")) ok = (mode == MANUAL || mode == AUTO) && infra_mdns_on(ot, false);
-        else if (!strcmp(argv[3], "require")) ok = mode == AUTO && infra_mdns_on(ot, true);
-        else if (!strcmp(argv[3], "follow")) ok = mode == AUTO && infra_mdns_follow(ot);
+        int current = atomic_load(&mode);
+        if (!strcmp(argv[3], "on")) ok = (current == MANUAL || current == AUTO) && infra_mdns_on(ot, false);
+        else if (!strcmp(argv[3], "require")) ok = current == AUTO && infra_mdns_on(ot, true);
+        else if (!strcmp(argv[3], "follow")) ok = current == AUTO && infra_mdns_follow(ot);
         else if (!strcmp(argv[3], "off")) infra_mdns_off(ot);
         else ok = false;
         lab_srp_mdns_status(ot);
@@ -284,7 +288,10 @@ static int lab_command(int argc, char **argv)
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
-        if (!strcmp(argv[2], "on")) ok = (mode == MANUAL || mode == AUTO) && infra_srp_on(ot);
+        if (!strcmp(argv[2], "on")) {
+            int current = atomic_load(&mode);
+            ok = (current == MANUAL || current == AUTO) && infra_srp_on(ot);
+        }
         else if (!strcmp(argv[2], "off")) {
 #ifdef LAB_SRP_MDNS
             infra_mdns_off(ot);
@@ -426,7 +433,7 @@ static int lab_command(int argc, char **argv)
              "Boot restore pending. Retry lab stop between connection attempts.");
         return 1;
     }
-    if (argc == 4 && !strcmp(argv[1], "reverse") && mode == AUTO) {
+    if (argc == 4 && !strcmp(argv[1], "reverse") && atomic_load(&mode) == AUTO) {
         struct lab_pair pair = { .session = lab_generation(), .discovery = lab_discovery_epoch() };
         lab_reverse_off();
         if (!lab_auto_ready() || inet_pton(AF_INET6, argv[2], pair.host) != 1 ||
@@ -438,7 +445,7 @@ static int lab_command(int argc, char **argv)
         puts("auto_reverse_echo=1");
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "reverse") && mode == MANUAL &&
+    if (argc == 3 && !strcmp(argv[1], "reverse") && atomic_load(&mode) == MANUAL &&
         !strcmp(argv[2], "on")) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
             puts("OpenThread busy. Retry lab reverse on.");
@@ -451,7 +458,7 @@ static int lab_command(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 2 && !strcmp(argv[1], "service")) {
-        if (argc >= 3 && !strcmp(argv[2], "matter") && mode == AUTO) {
+        if (argc >= 3 && !strcmp(argv[2], "matter") && atomic_load(&mode) == AUTO) {
             struct lab_matter pin = { .session = lab_generation(), .discovery = lab_discovery_epoch(),
                                       .dual = argc == 7 };
             lab_service_off();
@@ -474,7 +481,7 @@ static int lab_command(int argc, char **argv)
             proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
             port = service_port(argv[3]);
         }
-        if (mode != MANUAL || (!reports && (!proto || !port))) {
+        if (atomic_load(&mode) != MANUAL || (!reports && (!proto || !port))) {
             puts("Use lab service udp|tcp PORT (1-65535) or lab service reports (UDP 5540) after lab publish, or lab service off.");
             puts("In automatic mode use lab service matter HOST CLIENT_PORT PEER [SECOND].");
             return 1;
@@ -491,15 +498,15 @@ static int lab_command(int argc, char **argv)
         return ok ? 0 : 1;
     }
     bool stop_ok = true;
-    if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
+    if (argc == 2 && strcmp(argv[1], "auto") == 0 && atomic_load(&mode) != MANUAL) {
         otError err = start_auto_routing(&mode);
         if (err != OT_ERROR_NONE) {
             printf("Automatic routing failed (%s). Check Ethernet, lab dataset and router or leader role.\n", otThreadErrorToString(err));
             return 1;
         }
-    } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && mode == AUTO) {
+    } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && atomic_load(&mode) == AUTO) {
         stop_ok = infra_stop();
-    } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {
+    } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && atomic_load(&mode) != AUTO) {
         otError result = start_manual_routing(&mode);
         if (result != OT_ERROR_NONE) {
             printf("Publish failed (%s). Check Ethernet and isolated " LAB_NAME " leader.\n",
@@ -552,7 +559,7 @@ static int lab_command(int argc, char **argv)
         puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
-    if (mode == AUTO) infra_status();
+    if (atomic_load(&mode) == AUTO) infra_status();
     lab_stats();
     if (!stop_ok) puts("Withdrawal incomplete. Verify gateway and peer routes before disconnecting.");
     return stop_ok ? 0 : 1;
@@ -572,6 +579,7 @@ void app_main(void)
     esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_cfg.prompt = "open-br>";
     repl_cfg.max_cmdline_length = 512;
+    repl_cfg.task_stack_size = 6144;
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
 

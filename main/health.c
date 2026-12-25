@@ -541,7 +541,8 @@ void lab_health_print(const struct lab_health_snapshot *snap)
 
 int lab_health(void)
 {
-    struct lab_health_snapshot snap;
+    // Console commands run serialized on the REPL task; keep the snapshot off its stack.
+    static struct lab_health_snapshot snap;
     bool ok = lab_health_collect(&snap);
     lab_health_print(&snap);
     return ok ? 0 : 1;

@@ -35,6 +35,8 @@ tools/check-sdk.sh
 python3 tools/p4_transport.py
 project="$PWD/build-$profile-project"
 out="$PWD/build-$profile"
+# Prune staged sources without touching cached managed_components.
+rm -rf "$project/main" "$project/boards" "$project/partitions-ota.csv" "$project/sdkconfig.ota.defaults"
 mkdir -p "$project/main" "$project/boards"
 cp CMakeLists.txt partitions.csv "$project/"
 if [[ $ota == ON ]]; then
