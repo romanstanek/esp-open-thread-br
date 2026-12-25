@@ -1,6 +1,7 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "manager_transit.hpp"
 #include "manager_return.hpp"
+#include "manager_silence.hpp"
 #include "manager_second.hpp"
 #endif
 
@@ -82,7 +83,13 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     AddressTimeline timeline;
     WeightIngress requests;
     ManagerReturn handoff;
+    QuietLeader observer;
     const bool second = transit && !strncmp(transit, "leader-", 7);
+    if (second)
+    {
+        observer.intervene = !strncmp(transit, "leader-local", 12);
+        if (!strncmp(transit, "leader-local-grace-", 19)) observer.threshold = 135000;
+    }
     if (second) handoff.stop = "stop-staged";
     handoff.peerControl = transit && !strcmp(transit, "peer-return");
     if (transit && !strncmp(transit, "retry-", 6)) handoff.delay = atoi(transit + 6);
@@ -132,6 +139,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         {
             if (peerChild && peer.Get<Mle::Mle>().IsRouter()) handoff.peerUpgrade = ms;
             handoff.Poll(leader, live, peer, ms, running);
+            if (second) observer.Poll(live, ms);
         }
 #endif
         // Model just the role eligibility rule, at 1 ms resolution. This
@@ -195,7 +203,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         for (unsigned id = 1; id <= echo.sent; ++id)
             printf("transit id=%u arrival_ms=%u via=%c peer_ms=%d\n", id, echo.arrived[id] ? echo.arrived[id] - cut : 0,
                    echo.via[id] ? echo.via[id] : '-', echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);
-        if (second) SecondLoss(sim, a, b, peer, leader, live, handoff, requests, echo, running, transit);
+        if (second) SecondLoss(sim, a, b, peer, leader, live, handoff, requests, echo, running, transit, observer);
         echo.readyA = nullptr;
     }
 #endif

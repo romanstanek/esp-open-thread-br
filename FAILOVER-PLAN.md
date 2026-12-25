@@ -3687,6 +3687,63 @@ The simulation uses millisecond role observations and synchronous
 route application. It omits physical radio, host route selection, RTOS
 scheduling and any services affected by detachment.
 
+### Detecting reunion from local receive activity
+
+The [local observer](tests/manager_silence.hpp) has no access to the
+radio cut schedule, A's role or the peer's observations. Starting in
+the preceding handoff, it samples B every 100 ms. Tracking requires
+B to be a leader with its routing manager disabled and no children.
+Losing eligibility, changing partition or seeing the counter decrease
+resets the baseline. The first increase in the MAC data frame counter
+after a long enough quiet interval triggers at most one simulated
+Thread interface cycle. The passive control only logs that decision.
+The [comparison](tests/manager_silence.py) replays the counter changes
+and matches the traffic history before intervention.
+
+On 24 December, each row below used 100 seeds per profile. Run
+`tools/test-weight-recovery.sh` with and without `--board-timers`.
+Counts are **board timers / default timers**. Missing replies are for
+probes sent from radio restoration to the end of the original 360 s
+window, at one request per second per seed. The comparison excludes
+losses during isolation.
+
+| Radio gap | Passive misses | 120 s threshold misses | 135 s threshold misses | Cycles at 120 s | Cycles at 135 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 s | 0 / 0 | 0 / 0 | — | 0 / 0 | — |
+| 90 s | 323 / 115 | 323 / 115 | — | 0 / 0 | — |
+| 119 s | 7,443 / 8,367 | 1,147 / 715 | 7,443 / 8,367 | 92 / 95 | 0 / 0 |
+| 130 s | 4,139 / 3,931 | 7 / 27 | 2,722 / 2,737 | 100 / 100 | 53 / 51 |
+| 135 s | 1,822 / 1,428 | 0 / 0 | 0 / 0 | 100 / 100 | 100 / 100 |
+| 150 s | 1,853 / 1,462 | 0 / 0 | 0 / 0 | 100 / 100 | 100 / 100 |
+
+At 150 seconds both thresholds recovered all 21,000 post-return
+probes per profile within one second. Decisions came 0.1–11.2 seconds
+after radio restoration with board timers and 0.2–12.4 seconds with
+default timers. At 135 seconds, five and one replies respectively
+took more than one second with each threshold.
+
+Silence can start before the cut and extend beyond reunion. At 119
+seconds the shorter rule cycled B without an observed prior promotion
+of A in 91 and 92 runs respectively. Three board-timer seeds and one
+default seed lost more probes than their passive controls. The longer
+rule avoided these cycles, but still acted before A's promotion in
+nine and five runs respectively at 130 seconds.
+
+Default seed 53 in the passive 119-second trial had only 2.041 seconds
+of stable membership at the original deadline. All 119-second arms
+therefore continued for another 180 seconds, retaining the original
+window for comparison. The passive and longer-threshold arms each
+missed another 124 default-timer probes. All other follow-up probes
+returned. The final checks still require 30 seconds of common membership,
+the preferred peer address, A's routes and the last ten replies.
+
+Keep this experiment in Nexus. The counter cannot identify the sender
+or prove a usable two-way link. The no-cut control has normal traffic,
+not every possible quiet or asymmetric radio condition. B remains
+withdrawn from Ethernet forwarding. Before considering a device policy,
+test whether peer-specific evidence can distinguish an existing election
+from a partition change induced by the intervention itself.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

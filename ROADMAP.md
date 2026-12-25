@@ -108,6 +108,12 @@ the election hold reduced misses during 150 seconds of isolation from
 avoided those reunion losses. It requires advance knowledge of the
 return time and has no physical validation.
 
+A [local receive-counter experiment](FAILOVER-PLAN.md#detecting-reunion-from-local-receive-activity)
+also avoided all reunion misses after 150 seconds of simulated isolation.
+After 119 seconds the same rule increased losses in four runs across
+the two timer profiles. A longer quiet period avoided those interventions
+but missed other recoveries. No automatic interface cycle is enabled.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from

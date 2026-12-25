@@ -1,9 +1,14 @@
 // B withdrew its routing manager but is still Thread leader. Continue
 // the same Ethernet stream through a second, independent radio cut.
 static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live,
-                       ManagerReturn &handoff, WeightIngress &wire, Echo &echo, bool &running, const char *mode)
+                       ManagerReturn &handoff, WeightIngress &wire, Echo &echo, bool &running, const char *mode, QuietLeader &observer)
 {
-    const unsigned away = !strcmp(mode, "leader-short") ? 90000 : 150000;
+    const auto *suffix = strrchr(mode, '-') + 1;
+    const unsigned away = !strcmp(suffix, "short") ? 90000 :
+                          !strcmp(suffix, "119") ? 119000 :
+                          !strcmp(suffix, "130") ? 130000 :
+                          !strcmp(suffix, "135") ? 135000 :
+                          !strcmp(suffix, "0") ? 0 : 150000;
     const bool hold = strcmp(mode, "leader-plain") != 0;
     const unsigned start = Now(), offset = start - echo.cut;
     auto *p = &peer.GetInstance();
@@ -21,7 +26,10 @@ static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader,
     for (auto *node : {&a, &b, &peer}) node->SetRadioRange(5);
     b.SetPosition(10, 0);
     unsigned elected = 0, stable = 0, denied = 0, next = offset + 500, restarts = 0;
-    for (unsigned ms = 0; ms < Echo::kExtension * 1000; ++ms)
+    // Keep the original 360 s window. The near-timeout controls can
+    // still be partitioned at its end, so also observe a fixed tail.
+    const unsigned duration = Echo::kExtension + (away == 119000 ? Echo::kFollowup : 0);
+    for (unsigned ms = 0; ms < duration * 1000; ++ms)
     {
         if (ms == away)
         {
@@ -59,6 +67,7 @@ static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader,
         auto role = otThreadGetDeviceRole(ot);
         sim.AdvanceTime(1);
         const unsigned now = offset + ms + 1;
+        observer.Poll(live, now);
         const auto current = otThreadGetDeviceRole(ot);
         if (current != role) printf("second_role ms=%u role=%d\n", ms+1, current);
         if (current == OT_DEVICE_ROLE_LEADER && !elected)

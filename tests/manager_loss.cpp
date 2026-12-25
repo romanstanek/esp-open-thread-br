@@ -165,12 +165,13 @@ struct Echo
     const bool *readyA = nullptr;
     bool stoppedB = false;
     unsigned cut = 0;
-    static constexpr unsigned kRegular = 285, kExtension = 360;
-    bool blocked[kRegular + kExtension + 1]{};
+    static constexpr unsigned kRegular = 285, kExtension = 360, kFollowup = 180;
+    static constexpr unsigned kCapacity = kRegular + kExtension + kFollowup + 1;
+    bool blocked[kCapacity]{};
     unsigned sent = 0, first = 0, count = 0;
-    unsigned arrived[kRegular + kExtension + 1]{};
-    char via[kRegular + kExtension + 1]{};
-    unsigned peerAt[kRegular + kExtension + 1]{};
+    unsigned arrived[kCapacity]{};
+    char via[kCapacity]{};
+    unsigned peerAt[kCapacity]{};
     unsigned extra = 0;
     bool Expected(unsigned id) const
     {
@@ -309,6 +310,13 @@ int main(int argc, char **argv)
                          !strcmp(transit, "stop-now") || !strcmp(transit, "stop-later") ||
                          !strcmp(transit, "stop-staged") || !strcmp(transit, "stop-isolated") ||
                          !strcmp(transit, "leader-short") || !strcmp(transit, "leader-long") ||
+                         !strcmp(transit, "leader-local") || !strcmp(transit, "leader-local-short") ||
+                         !strcmp(transit, "leader-watch-119") || !strcmp(transit, "leader-local-119") ||
+                         !strcmp(transit, "leader-watch-130") || !strcmp(transit, "leader-local-130") ||
+                         !strcmp(transit, "leader-watch-135") || !strcmp(transit, "leader-local-135") ||
+                         !strcmp(transit, "leader-local-grace-119") || !strcmp(transit, "leader-local-grace-130") ||
+                         !strcmp(transit, "leader-local-grace-135") || !strcmp(transit, "leader-local-grace-150") ||
+                         !strcmp(transit, "leader-watch-0") || !strcmp(transit, "leader-local-0") ||
                          !strcmp(transit, "leader-plain") || !strcmp(transit, "leader-reattach") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
             continue;

@@ -10,7 +10,7 @@ MODES = ("leader-short", "leader-plain", "leader-long", "leader-reattach")
 SECONDS = 360
 
 
-def read(log, mode):
+def read(log, mode, *, gap=None):
     def require(ok):
         if not ok:
             raise RuntimeError(f"invalid second loss evidence: {log}")
@@ -29,7 +29,9 @@ def read(log, mode):
     commit = first[1]["commit"]
     require(f"withdraw ms={commit+10000} via=A" in lines)
     require(all(p.via != "B" for p in first[2][3][commit//1000:]))
-    gap = 90 if mode == "leader-short" else 150
+    if gap is None:
+        gap = 90 if mode == "leader-short" else 150
+    duration = SECONDS + (180 if gap == 119 else 0)
     hold = mode != "leader-plain"
     age, rx = record("second ", rf"second away_ms={gap*1000} hold={int(hold)} age_s=(\d+) rx=(\d+)")
     role = 1 if mode == "leader-reattach" else 4
@@ -37,14 +39,16 @@ def read(log, mode):
     elected, stable, denied, queued, expired, cancelled, restarts, final_rx = record(
         "second_end ", r"second_end elected_ms=(\d+) stable_ms=(\d+) denied=(\d+) queued=(\d+) "
         r"expired=(\d+) cancelled=(\d+) restarts=(\d+) rx=(\d+)")
-    require(30000 <= stable <= (SECONDS-gap)*1000 and final_rx > rx > 0)
+    require(30000 <= stable <= (duration-gap)*1000 and final_rx > rx > 0)
     if gap == 150:
-        require(90000 < elected <= gap*1000 and f"second_role ms={elected} role=4" in lines)
-    else:
+        require(90000 < elected <= gap*1000)
+    if gap <= 90:
         require(not elected)
+    if elected:
+        require(elected <= duration*1000 and f"second_role ms={elected} role=4" in lines)
     sends = [line for line in lines if line.startswith("second_send ")]
     receipts = [line for line in lines if line.startswith("second_reply ")]
-    require(len(sends) == len(receipts) == SECONDS)
+    require(len(sends) == len(receipts) == duration)
     rows = []
     for i, (send, receipt) in enumerate(zip(sends, receipts)):
         seq = END + i + 1
@@ -53,13 +57,13 @@ def read(log, mode):
         require(s and r and int(s[1]) == int(r[1]) == seq)
         a, b, peer, ready, held, visible = map(int, s.groups()[1:])
         seen, arrived = map(int, r.groups()[1:])
-        require(seen == -1 or i*1000 <= seen <= SECONDS*1000)
-        require(arrived == -1 or 0 <= seen <= arrived <= SECONDS*1000)
+        require(seen == -1 or i*1000 <= seen <= duration*1000)
+        require(arrived == -1 or 0 <= seen <= arrived <= duration*1000)
         require(ready or held or seen == -1)
         require(not held or (hold and elected and elected <= i*1000 < elected+5000))
         if i < gap:
             require(b == 4)
-        if i >= SECONDS-10:
+        if i >= duration-10:
             require(ready and visible and arrived >= 0)
         rows.append((s.groups()[1:], seen, arrived))
     require(denied == sum(state[3:5] == ("0", "0") for state, _, _ in rows))
@@ -70,16 +74,23 @@ def read(log, mode):
             require(event)
             i = int(event[1]) - END - 1
             ms = int(event[2]) - END*1000
-            require(0 <= i < SECONDS and i not in blocked)
-            require(0 <= rows[i][1] <= ms <= SECONDS*1000 and rows[i][2] == -1)
+            require(0 <= i < duration and i not in blocked)
+            require(0 <= rows[i][1] <= ms <= duration*1000 and rows[i][2] == -1)
             blocked.add(i)
     held_ids = [i for i, (state, _, _) in enumerate(rows) if state[4] == "1"]
-    require(len(held_ids) == queued and 0 <= expired <= queued and cancelled == denied)
-    if held_ids:
+    require(len(held_ids) == queued and 0 <= expired <= queued)
+    released = any(line.startswith("weighted lwip ") for line in lines)
+    if cancelled > denied:
+        # At the election deadline the harness drops the remaining batch.
+        # Expire() was last called when the last queued packet arrived.
+        require(not released and held_ids and cancelled - denied == queued - expired)
+        require(expired == sum(held_ids[-1] - i >= 3 for i in held_ids))
+        require(all(rows[i][1] == -1 for i in held_ids))
+    elif held_ids:
         release, start, last, wait = record("weighted lwip ", r"weighted lwip release_ms=(\d+) first_id=(\d+) last_id=(\d+) wait_ms=(\d+)")
         release -= END*1000
         require(elected <= release < elected + 5000)
-        require(expired < queued and expired == sum(release - i*1000 >= 3000 for i in held_ids))
+        require(cancelled == denied and expired < queued and expired == sum(release - i*1000 >= 3000 for i in held_ids))
         require(start == END+1+held_ids[expired] and last == END+1+held_ids[-1])
         require(wait == release - held_ids[expired]*1000)
         for i in held_ids[:expired]:
@@ -87,7 +98,10 @@ def read(log, mode):
         for i in held_ids[expired:]:
             require(rows[i][1] == -1 or rows[i][1] >= release)
     else:
-        require(not any(line.startswith("weighted lwip ") for line in lines))
+        require(cancelled == denied)
+        if released:
+            release, = record("weighted lwip ", r"weighted lwip release_ms=(\d+) first_id=0 last_id=0 wait_ms=0")
+            require(hold and elected and elected <= release-END*1000 < elected+5000)
     return (first, age, rx), rows, dict(elected=elected, denied=denied, blocked=len(blocked), queued=queued, expired=expired,
                                         restarts=restarts, stable=stable, final_a=int(rows[-1][0][0] == "4"))
 
