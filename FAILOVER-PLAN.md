@@ -3930,6 +3930,52 @@ a hop at the cap did. Waiting unconditionally lost 52 deadlines.
 These results support investigating stale destination handling separately
 from route availability. They do not justify a firmware delay change.
 
+#### Selective child locator refresh at retry
+
+Can A use the host timeout and its local cache to repair those 28
+misses? In Nexus, immediately before a retry, A removes only a cached
+or snooped child locator for the destination EID. The retry then uses
+ordinary address resolution. Pending, absent and router entries stay
+untouched. The decision uses no knowledge of the peer's promotion.
+The harness checks the actual peer locator separately.
+
+Run after the mixed and transmit comparisons. Each pair uses the same
+seed, size order, timer profile and retry timing. The runner requires
+matching histories through the first removal decision and identical
+packet traces when no entry changes.
+
+```sh
+for build in build-ot-weight-recovery-board build-ot-weight-recovery
+do
+    python3 tests/withdraw_refresh.py "$build" 300
+    python3 tests/withdraw_refresh.py "$build" 300 --early
+done
+```
+
+Each row covers 1,200 simulations and 177,991 original requests.
+Small requests retain the 900 ms timeout. The last column counts
+originals for which the peer received both the original and its retry.
+
+| Full-size timeout | Remove child entry | Removals | Retries | Missed deadlines | Both at peer |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 500 ms | No | 0 | 277 | 57 | 0 |
+| 500 ms | Yes | 28 | 279 | 57 | 0 |
+| 250 ms | No | 0 | 684 | 90 | 399 |
+| 250 ms | Yes | 416 | 685 | 84 | 398 |
+
+At 500 ms all 28 removals followed promotion. Every affected retry
+changed from a first-hop acknowledgment toward the former child to
+`NoRoute`. No deadline changed, including the 29 existing `NoRoute`
+misses. Two subsequent small requests needed extra retries.
+
+At 250 ms, 386 removals happened before promotion. In all 386 the
+locator still matched the child and the original reply arrived on time.
+Compared with the 250 ms control, 12 deadlines improved and six regressed.
+Once an entry changes, later requests can follow different paths, so
+these paired totals cannot attribute each change to a single removal.
+A timeout alone is insufficient evidence that a child mapping expired.
+Keep this experiment in simulation and leave firmware caches intact.
+
 ### A second leader loss after withdrawal
 
 The [second isolation test](tests/manager_second.py) continues the

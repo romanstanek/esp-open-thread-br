@@ -5,9 +5,10 @@ from unittest.mock import Mock
 
 from withdraw_payload_test import mixed, replay
 from withdraw_wait import Arm, compare
+from withdraw_refresh import interventions
 
 
-def arm(mode, polls=()):
+def arm(mode, polls=(), refresh=((3072, 3072), (3072, 3072)), prior=3072):
     # The small request is retried before the first possible intervention.
     order = "small-first"
     baseline = replay(mixed(order, "stop-now"), size=order)[0]
@@ -29,11 +30,24 @@ def arm(mode, polls=()):
         log.read_text.return_value = "\n".join(lines)
         return log.read_text.return_value
 
-    replay(mixed(order, mode, polls=polls), control=baseline, mode=mode, size=order, change=capture)
+    text = mixed(order, mode, polls=polls, refresh=refresh)
+    if mode in ("stop-adaptive", "stop-early"):
+        text = text.replace("ingress=A a=3072 b=3072", f"ingress=A a={prior} b=3072", 1)
+    replay(text, control=baseline, mode=mode, size=order, change=capture)
     return Arm(log, order, mode, baseline)
 
 
 class WaitComparison(unittest.TestCase):
+    def test_local_refresh_requires_matched_locator(self):
+        for base, mode in (("stop-adaptive", "stop-refresh"), ("stop-early", "stop-refresh-early")):
+            with self.subTest(mode=mode):
+                unchanged = arm(base)
+                self.assertEqual(interventions(unchanged, arm(mode)), {})
+                candidate = arm(mode, refresh=((1025, -1), (3072, 3072)))
+                with self.assertRaises(RuntimeError):
+                    interventions(unchanged, candidate)
+                self.assertEqual(interventions(arm(base, prior=1025), candidate), {151: 1025})
+
     def test_matching_and_tampering(self):
         base = arm("stop-adaptive")
         for mode, polls, group in (("stop-wait", [65534, 3072], "became_ready"),

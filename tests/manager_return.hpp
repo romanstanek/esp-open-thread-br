@@ -13,7 +13,7 @@ struct ManagerReturn
     char ingress[301]{};
     unsigned delay = 0, parent[16]{};
     bool adaptive = false;
-    bool waitForHop = false, fixedWait = false;
+    bool waitForHop = false, fixedWait = false, refresh = false, early = false;
     bool survivor = false;
     const char *stop = nullptr;
     unsigned rxBefore = 0;
@@ -69,6 +69,18 @@ struct ManagerReturn
         if (stop && !echo.stoppedB) return;
         if (stop) VerifyOrQuit(!survivor);
         VerifyOrQuit(installed && qualified && echo.extra < 15 && ms == (original - 1) * 1000 + delay);
+        if (refresh)
+        {
+            // Simulation only. A knows the destination and the host has
+            // signalled a timeout. Neither knows whether the peer promoted.
+            const int prior = Locator(&a.GetInstance(), echo.dst);
+            VerifyOrQuit(prior < 0 || Mle::IsValidRloc16(prior));
+            const bool remove = prior >= 0 && Mle::IsChildRloc16(prior);
+            if (remove) a.Get<AddressResolver>().RemoveEntryForAddress(echo.dst);
+            const int after = Locator(&a.GetInstance(), echo.dst);
+            VerifyOrQuit(after == (remove ? -1 : prior));
+            printf("withdraw_refresh id=%u ms=%u prior=%d after=%d\n", original, ms, prior, after);
+        }
         auto target = otThreadGetRloc16(&peer.GetInstance());
         if (waitForHop && delay <= 750 && peer.Get<Mle::Mle>().IsRouter())
         {
@@ -179,7 +191,11 @@ struct ManagerReturn
         }
         const unsigned id = ++echo.sent;
         // Reset any previous poll deferral at the next primary.
-        if (adaptive) delay = weight_wire_length_for(id) == 48 ? 900 : (fixedWait ? 750 : 500);
+        if (adaptive)
+        {
+            const unsigned fullDelay = early ? 250 : (fixedWait ? 750 : 500);
+            delay = weight_wire_length_for(id) == 48 ? 900 : fullDelay;
+        }
         if (peerUpgrade && ms - peerUpgrade < 3000)
             printf("mapping id=%u child=%u peer=%u a=%d b=%d\n", id, childLocator, otThreadGetRloc16(&peer.GetInstance()),
                    Locator(leader.ot, echo.dst), Locator(live.ot, echo.dst));

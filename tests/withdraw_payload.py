@@ -16,6 +16,9 @@ MODES = ("stop-now", *DELAYS)
 SIZES = (0, 1232)
 MIXED_MODES = ("stop-now", "stop-retry-500", "stop-retry-900", "stop-adaptive")
 WAIT_MODES = ("stop-wait", "stop-wait-fixed")
+EARLY_MODES = ("stop-early", "stop-refresh-early")
+REFRESH_MODES = ("stop-refresh", "stop-refresh-early")
+VARIABLE_MODES = ("stop-adaptive", "stop-refresh", *WAIT_MODES, *EARLY_MODES)
 MIXED_SIZES = ("small-first", "large-first")
 SIZE_COUNTERS = ("attempts", "retries", "primary_missing", "first_on_time", "first_late",
                  "first_missing", "rescued", "both_at_peer", "both_replied")
@@ -59,7 +62,7 @@ def check(log, size, mode, control=None):
         return [line for line in lines if line.startswith(prefixes)]
 
     mixed = size in MIXED_SIZES
-    require((mixed or size in SIZES) and mode in (MIXED_MODES + WAIT_MODES if mixed else MODES))
+    require((mixed or size in SIZES) and mode in (MIXED_MODES + VARIABLE_MODES if mixed else MODES))
     require(rows("withdraw_payload") == [f"withdraw_payload bytes={size}"])
     trace = parse(log, True, lines=lines)
     _, stats, (promotion, _, requests, replies, mappings) = trace
@@ -103,7 +106,7 @@ def check(log, size, mode, control=None):
     # Index zero is primary ID 1. A retry always inherits its parent's
     # payload, independent of parity in the separate retry ID space.
     sizes = [SIZES[(i + (size == "large-first")) % 2] if mixed else size for i in range(END)]
-    delay = 0 if mode in ("stop-adaptive", *WAIT_MODES) else DELAYS.get(mode)
+    delay = 0 if mode in VARIABLE_MODES else DELAYS.get(mode)
     polls = iter(rows("withdraw_wait"))
     final_hop = {}
     initial = re.fullmatch(r"manager initial survivor=([0-9a-f]{4}) failed=[0-9a-f]{4} selected=\1",
@@ -113,7 +116,7 @@ def check(log, size, mode, control=None):
     schedule = {}
     if delay is not None:
         for i in range(commit, END):
-            full_delay = 750 if mode == "stop-wait-fixed" else 500
+            full_delay = 250 if mode in EARLY_MODES else 750 if mode == "stop-wait-fixed" else 500
             sent = i*1000 + (delay or (full_delay if sizes[i] else 900))
             if mode == "stop-wait" and sizes[i] and sent >= promotion:
                 while not replies[i].arrival or replies[i].arrival > sent:
@@ -142,11 +145,24 @@ def check(log, size, mode, control=None):
     require(rows("withdraw_frame") == frames)
     repeats, sends, routes = rows("repeat "), rows("resend "), rows("retry_route ")
     require(len(repeats) == len(sends) == len(routes) == len(expected) <= 15)
+    refreshes = rows("withdraw_refresh")
+    require(len(refreshes) == (len(expected) if mode in REFRESH_MODES else 0))
+    if refreshes:
+        require(rows("withdraw_refresh", "retry_route ", "resend ") ==
+                [line for group in zip(refreshes, routes, sends) for line in group])
     extra = {}
     for j, i in enumerate(expected):
         rid = END + j + 1
         sent = schedule[i]
-        require(re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=-?\d+ b=-?\d+", sends[j]))
+        send = re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=(-?\d+) b=-?\d+", sends[j])
+        require(send)
+        if refreshes:
+            action = re.fullmatch(rf"withdraw_refresh id={i+1} ms={sent} prior=(-?\d+) after=(-?\d+)", refreshes[j])
+            require(action)
+            prior, after = map(int, action.groups())
+            # The low nine bits identify a child. Bit nine is reserved.
+            require(prior in (-2, -1) or (0 <= prior < 0xfc00 and not prior & 0x200))
+            require(after == int(send[1]) == (-1 if prior >= 0 and prior & 0x1ff else prior))
         if sent < promotion:
             route = re.fullmatch(rf"retry_route id={rid} child=(\d+) survivor=(\d+)", routes[j])
             require(route and int(route[1]) == mappings[0][0] and int(route[1]) & 0x3ff)

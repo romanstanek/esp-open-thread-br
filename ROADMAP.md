@@ -186,6 +186,12 @@ checking for a route every 25 ms reduced missed deadlines from 57 to
 wait required simulator knowledge of the peer's current locator and
 left all 28 former-child misses unresolved. Firmware timing is unchanged.
 
+[Selective cache removal](FAILOVER-PLAN.md#selective-child-locator-refresh-at-retry)
+in Nexus changed all 28 former-child failures to `NoRoute` and recovered
+no deadlines at 500 ms. With a 250 ms timeout, 386 of 416 removals
+discarded a valid child locator while the original reply was still
+on time. This rules out using a timeout alone to trigger eviction.
+
 During a [second simulated leader loss](FAILOVER-PLAN.md#a-second-leader-loss-after-withdrawal),
 the election hold reduced misses during 150 seconds of isolation from
 1,465 to 17 across 100 board-timer runs. Reunion produced another
@@ -284,10 +290,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 43 hours 15 minutes the four boards had 520 samples
-with no reported health issues. All 20,760 wired replies arrived through
-MP10, including three that took at least one second. Of 10,380 mesh
-probes, 10,379 returned. In round 2762 the P4 CLI
+zero-loss check. At 43 hours 30 minutes the four boards had 523 samples
+with no reported health issues. All 20,880 wired replies arrived through
+MP10, including three that took at least one second. Of 10,440 mesh
+probes, 10,439 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

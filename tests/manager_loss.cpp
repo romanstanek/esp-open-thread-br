@@ -21,6 +21,7 @@ using namespace ot;
 using namespace ot::Nexus;
 
 #ifdef OPENBR_WEIGHT_WIRE
+#include "thread/address_resolver.hpp"
 #include "thread/router_table.hpp"
 #include "weight_wire.h"
 #include "weight_ingress.hpp"
@@ -340,7 +341,9 @@ int main(int argc, char **argv)
                          !strcmp(transit, "leader-local-grace-135") || !strcmp(transit, "leader-local-grace-150") ||
                          !strcmp(transit, "leader-watch-0") || !strcmp(transit, "leader-local-0") ||
                          !strcmp(transit, "leader-plain") || !strcmp(transit, "leader-reattach") ||
-                         !strcmp(transit, "stop-adaptive") || !strcmp(transit, "stop-wait") ||
+                         !strcmp(transit, "stop-adaptive") || !strcmp(transit, "stop-refresh") ||
+                         !strcmp(transit, "stop-early") || !strcmp(transit, "stop-refresh-early") ||
+                         !strcmp(transit, "stop-wait") ||
                          !strcmp(transit, "stop-wait-fixed") ||
                          !strcmp(transit, "stop-retry-250") || !strcmp(transit, "stop-retry-500") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));

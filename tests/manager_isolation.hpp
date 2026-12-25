@@ -105,7 +105,10 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         if (mixed && getenv("OPENBR_WITHDRAW_TX")) WeightIngress::originUs = echo.cutUs;
         handoff.waitForHop = !strcmp(transit, "stop-wait");
         handoff.fixedWait = !strcmp(transit, "stop-wait-fixed");
-        handoff.adaptive = handoff.waitForHop || handoff.fixedWait || !strcmp(transit, "stop-adaptive");
+        handoff.early = !strcmp(transit, "stop-early") || !strcmp(transit, "stop-refresh-early");
+        handoff.refresh = !strcmp(transit, "stop-refresh") || !strcmp(transit, "stop-refresh-early");
+        handoff.adaptive = handoff.waitForHop || handoff.fixedWait || handoff.refresh || handoff.early ||
+                           !strcmp(transit, "stop-adaptive");
         VerifyOrQuit(!handoff.adaptive || mixed);
         if (mixed) printf("withdraw_payload bytes=%s\n", first == 48 ? "small-first" : "large-first");
         else printf("withdraw_payload bytes=%u\n", first - 48);

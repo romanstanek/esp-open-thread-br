@@ -52,11 +52,11 @@ def replay(text, delay=0, control=None, *, change=None, size=1232, mode=None):
     return check(log, size, mode or (f"stop-retry-{delay}" if delay else "stop-now"), control)
 
 
-def mixed(order, mode, *, full_arrival=0, polls=()):
+def mixed(order, mode, *, full_arrival=0, polls=(), refresh=((1025, -1), (3072, 3072))):
     """Vary the full-size reply and inject the supplied route observations."""
     odd, even = (0, 1232) if order == "small-first" else (1232, 0)
     fixed = {"stop-now": 0, "stop-retry-500": 500, "stop-retry-900": 900}
-    full_delay = 750 if mode == "stop-wait-fixed" else 500
+    full_delay = {"stop-wait-fixed": 750, "stop-early": 250, "stop-refresh-early": 250}.get(mode, 500)
     text = transcript(0, full_arrival if odd else 0, following=full_arrival if even else 0)
     text = text.replace("bytes=1232", f"bytes={order}").replace(
         "prepare mode=stop-now", f"prepare mode={mode}")
@@ -81,8 +81,12 @@ def mixed(order, mode, *, full_arrival=0, polls=()):
         attempts += 1
         extra = END + attempts
         sent = (rid-1)*1000 + fixed.get(mode, full_delay if size else 900)
+        after = 3072
+        if mode in ("stop-refresh", "stop-refresh-early"):
+            prior, after = refresh[rid-151]
+            lines.append(f"withdraw_refresh id={rid} ms={sent} prior={prior} after={after}")
         lines.extend([f"retry_route id={extra} peer=3072 survivor=1024 link={int(hop == 3072)} hop={hop}",
-                      f"resend id={extra} ms={sent} ingress=A a=3072 b=3072",
+                      f"resend id={extra} ms={sent} ingress=A a={after} b=3072",
                       f"withdraw_frame id={extra} bytes={size}",
                       f"repeat id={extra} parent={rid} arrival_ms={sent+20} via=A peer_ms={sent+10}"])
     if mode != "stop-now":
@@ -142,6 +146,43 @@ class MixedRetry(unittest.TestCase):
                 self.assertEqual(text.count(old), 1)
                 with self.assertRaises(RuntimeError):
                     replay(text.replace(old, new), control=control, size=order, mode=mode)
+
+
+class RefreshRetry(unittest.TestCase):
+    def trial(self, order="large-first", mode="stop-refresh", change=None, **kwargs):
+        control = replay(mixed(order, "stop-now", **kwargs), size=order)[0]
+        return replay(mixed(order, mode, **kwargs), control=control, size=order, mode=mode, change=change)
+
+    def test_only_child_entries_evicted(self):
+        for order, expected in (("large-first", [520, 920]), ("small-first", [920, 520])):
+            for observations in (((1025, -1), (3072, 3072)), ((-1, -1), (-2, -2)),
+                                 ((0, 0), (1, -1)), ((0xf800, 0xf800), (0xf9ff, -1))):
+                with self.subTest(order=order, observations=observations):
+                    _, counts, times = self.trial(order, refresh=observations)
+                    self.assertEqual(times, expected)
+                    self.assertEqual(counts["rescued"], 2)
+
+    def test_wrong_state_even_when_resend_matches(self):
+        for observation in ((1025, 1025), (3072, -1), (-2, -1), (-1, 3072), (-3, -3),
+                            (0x200, -1), (0xfbff, -1), (0xfc00, 0xfc00), (0xfc01, -1)):
+            with self.subTest(observation=observation), self.assertRaises(RuntimeError):
+                self.trial(refresh=(observation, (3072, 3072)))
+
+    def test_missing_extra_and_inconsistent_refresh(self):
+        row = "withdraw_refresh id=151 ms=150500 prior=1025 after=-1"
+        for old, new in ((row, ""), (row, row + "\n" + row),
+                         ("withdraw_refresh id=151", f"withdraw_refresh id={END+1}"),
+                         ("ms=150500 prior", "ms=150501 prior"),
+                         ("ms=151900 prior", "ms=151500 prior"),
+                         ("ingress=A a=-1 b=3072", "ingress=A a=1025 b=3072"),
+                         ("ingress=A a=3072 b=3072", "ingress=A a=-1 b=3072")):
+            with self.subTest(change=new), self.assertRaises(RuntimeError):
+                self.trial(change=lambda text: text.replace(old, new))
+        with self.assertRaises(RuntimeError):
+            self.trial(mode="stop-adaptive", change=lambda text: text + "\n" + row)
+        self.assertEqual(self.trial(full_arrival=500)[2], [920])
+        with self.assertRaises(RuntimeError):
+            self.trial(full_arrival=500, change=lambda text: text + "\n" + row)
 
 
 class WaitRetry(unittest.TestCase):
