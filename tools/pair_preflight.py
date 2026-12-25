@@ -75,10 +75,14 @@ def router_identity(line):
 
 
 def capture(path, flags, elf):
+    return capture_text(path.read_text(), flags, elf)
+
+
+def capture_text(text, flags, elf):
     # Only accept one pre-fault snapshot. A boot preference is not the current mode.
     identity = None
     stage = 0
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if "app_elf_sha256=" in line:
             if stage != 0 or line != "app_elf_sha256=" + elf:

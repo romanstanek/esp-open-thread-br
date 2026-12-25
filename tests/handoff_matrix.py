@@ -62,6 +62,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert control["totals"]["lost"] == control["totals"]["trials_with_loss"] == 1
     assert control["totals"]["received"] == 4 and control["totals"]["max_reply_gap_s"] == 2
     assert control["totals"]["gateway_vs_withdrawal"]["after"] == 1
+    window = "after_switch_and_withdrawal"
+    assert control["totals"][window] == dict(observed_trials=1, missing_trials=0,
+                                             intervals=2, paired=2, requests=2, replies=2, denied=0)
+    assert repeated[window] == dict(observed_trials=0, missing_trials=2,
+                                    intervals=None, paired=None, requests=None, replies=None, denied=None)
+    observed = capture(root, "observed", "s", "w")
+    observed.write_text(observed.read_text().replace("3.1 w 2 2 0\n4 withdraw s", "3 withdraw s\n3.1 w 3 3 0"))
+    assert matrix([observed, slow])["staged"]["totals"][window] == dict(
+        observed_trials=1, missing_trials=1, intervals=1, paired=0, requests=0, replies=0, denied=0)
     assert control["totals"]["switch_timing"] == {
         "with_loss": dict(trials=1, lower_s=[0, 0], upper_s=[1.1, 1.1],
                           by_1s=0, after_1s=0, uncertain_at_1s=1)}

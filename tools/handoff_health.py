@@ -6,7 +6,7 @@ import re
 from echo_coverage import check_echo_history, mac_errors, receive_errors
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import PROFILES
-from handoff_peers import BOARDS, bracket_id
+from handoff_peers import BOARDS, boot_capable, bracket_id
 from qualify_fleet import regular
 
 
@@ -90,6 +90,9 @@ def radio_health(directories, *, span_s=None, builds=None, btmf=False):
             require(right.start - left.end - 1_000_000_000 < elapsed
                     < right.end - left.start + 1_000_000_000, f"{board}: handoff clock mismatch")
             require(left.identity == right.identity, f"{board}: handoff identity changed")
+        has_boot_id = rows[0].identity[-1] is not None
+        if builds is not None:
+            require(has_boot_id == boot_capable(builds, board, btmf), f"{board}: boot ID coverage mismatch")
         lines = [line for row in rows for line in row.block]
         intervals = []
         result = summarize(lines, 1, 86400, expected_elf=rows[0].elf, require_stable_topology=True,
@@ -104,7 +107,7 @@ def radio_health(directories, *, span_s=None, builds=None, btmf=False):
         delta = result["segments"][0]["counter_delta"]
         coverage = check_echo_history([row.sample for row in rows], board, rows[0].elf, builds, btmf)
         report[board] = dict(samples=len(rows), uptime_span_s=rows[-1].uptime - rows[0].uptime,
-                             boot_id_checked=rows[0].identity[-1] is not None,
+                             boot_id_checked=has_boot_id,
                              echo_image_checked=builds is not None,
                              echo_history_samples=coverage,
                              mac_errors=mac_errors(result),

@@ -1479,6 +1479,33 @@ All nine missing probes had warnings. Seven were sequence 9 and two
 were sequence 12. No observed RTT reached a second. The host logs
 do not establish the return gateway or qualify a new firmware image.
 
+#### Survivor counter replay
+
+On 25 December a second replay counted survivor traffic only after
+both withdrawal and the host gateway change. In each saved trial
+`survivor_windows.after_switch_and_withdrawal` starts at the later
+of the first poll after withdrawal and the first poll showing the
+survivor as gateway. It excludes the interval crossing that boundary.
+With no subsequent poll the result is null. A paired interval has
+exactly one additional request, one additional reply and no denials.
+The matrix report sums these windows under `after_switch_and_withdrawal`
+for each mode, directed pair and mapped peer. Check `observed_trials`
+and `missing_trials` before comparing counts. With no observed windows
+the report leaves all five counts null.
+
+| Same 28 physical trials | Intervals | Paired | Requests | Replies | Denied |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 212 | 205 | 209 | 209 | 0 |
+| Staged | 202 | 157 | 160 | 160 | 0 |
+
+In the eight trials with P4 surviving, 115 of 128 intervals were
+paired. P4 counted 115 requests, 115 replies and zero denials in
+those windows. Across the entire probe trains the host received
+108/110 immediate and 158/158 staged replies in this subset.
+Counter increments establish historical activity on the survivor.
+They cannot associate a specific request with a reply or prove
+that both packets took the same path.
+
 Rotation replay checks the first eight polls against the live counter
 limits. At least seven of sequences 0 through 7 must have inferred
 arrival times by the first marker, allowing 5 ms of clock skew. Using

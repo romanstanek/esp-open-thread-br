@@ -522,6 +522,35 @@ class Lab:
             self.start = None
 
 
+def prepare_report(root, lab):
+    rows = []
+    for k, board in BOARDS.items():
+        build = root / build_directory(board, True)
+        (root / build_directory(board)).rename(build)
+        (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
+        rows.append(dict(board=board, profile="btmf", layout="factory", app_elf_sha256=lab.elfs[k]))
+    report = root / "build-fleet-qualification/report.json"
+    report.parent.mkdir()
+
+    def publish():
+        report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="1"*40), builds=rows)))
+        return digest(report)
+
+    return rows, publish
+
+
+def attachment_logs(root, lab):
+    status_dir = root / "attachment"
+    status_dir.mkdir()
+    for k, board in BOARDS.items():
+        rows = lab.exchange(k, "lab status") + "Next boot: idle\not txpower\n8 dBm\nDone\n"
+        if k == "p":
+            rows += ("lab usb\nusb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+                     "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
+        (status_dir / (board + ".log")).write_text(rows)
+    return status_dir
+
+
 def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), extended=(), admissions=(),
                returns=(), report_sha256=None):
     lab = Lab("immediate", False)
@@ -564,6 +593,10 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
         lab.boot_ids = {k for k, name in BOARDS.items() if boot_capable(build_root, name, True)}
 
+    status_dir = None
+    if builds is not None and lab.boot_ids == set(BOARDS):
+        status_dir = attachment_logs(root, lab)
+
     reservations = []
 
     def preflight():
@@ -578,7 +611,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         return True
 
     try:
-        report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight,
+        report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight, status_dir=status_dir,
                          host=lab, clock=lab, builds=build_root, btmf=builds is not None, report_sha256=report_sha256)
     finally:
         assert lab.armed is None and not lab.traces
@@ -1497,17 +1530,7 @@ class Collector(unittest.TestCase):
             root = Path(tmp)
             lab = Lab("staged", True)
             lab.builds(root)
-            rows = []
-            for k, board in BOARDS.items():
-                build = root / build_directory(board, True)
-                (root / build_directory(board)).rename(build)
-                (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
-                rows.append(dict(board=board, profile="btmf", layout="factory", app_elf_sha256=lab.elfs[k]))
-            report = root / "build-fleet-qualification/report.json"
-            report.parent.mkdir()
-            def publish():
-                report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="1"*40), builds=rows)))
-                return digest(report)
+            rows, publish = prepare_report(root, lab)
 
             def attempt(pin, btmf=True):
                 return run(root / "pass", "staged", alternate=True, exchange=lab.exchange,
@@ -1530,6 +1553,63 @@ class Collector(unittest.TestCase):
                 attempt(pin)
             self.assertTrue(lab.commands)
             self.assertFalse(any(cmd.startswith(("ot br ", "lab auto", "lab stop")) for _, cmd in lab.commands))
+
+    def test_restart_before_first_campaign_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Lab("staged", False)
+            lab.boot_ids = set(BOARDS)
+            root = Path(tmp)
+            lab.builds(root)
+            _, publish = prepare_report(root, lab)
+            pin = publish()
+            saved = attachment_logs(root, lab)
+            lab.commands.clear()
+            for k, board in BOARDS.items():
+                path = saved / (board + ".log")
+                original = path.read_text()
+                old = f"{'swmp'.index(k) + 1:016x}"
+                path.write_text(original.replace("_boot_id=" + old, "_boot_id=00000000000000ff"))
+                with self.subTest(board=board), self.assertRaisesRegex(ValueError, "since radio preflight"):
+                    run_all(root / board, exchange=lab.exchange, preflight=lambda: True, host=lab,
+                            clock=lab, builds=root, btmf=True, report_sha256=pin, status_dir=saved)
+                path.write_text(original)
+            self.assertFalse(lab.departures)
+            self.assertFalse(any(cmd.startswith(("ot br ", "lab auto", "lab stop")) for _, cmd in lab.commands))
+
+    def test_restart_between_campaign_and_pass_opening(self):
+        for fault in ("changed", "missing", "idle", "requests", "replies", "denied"):
+            for read_at in range(2, 8):
+                with self.subTest(fault=fault, read_at=read_at), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    lab = Lab("immediate", False)
+                    lab.boot_ids = set(BOARDS)
+                    lab.fleet.counts["p"] = (5, 5, 5)
+                    seen = 0
+
+                    def exchange(k, cmd):
+                        nonlocal seen
+                        data = lab.exchange(k, cmd)
+                        if k == "p" and cmd == "lab status":
+                            seen += 1
+                            if seen >= read_at:
+                                tag = "p4_boot_id=0000000000000004\n"
+                                if fault == "changed":
+                                    return data.replace(tag, "p4_boot_id=0000000000000014\n")
+                                if fault == "missing":
+                                    return data.replace(tag, "")
+                                if fault == "idle":
+                                    lab.fleet.enabled.discard("p")
+                                    return lab.exchange(k, cmd)
+                                return data.replace(f"{fault}=5", f"{fault}=4")
+                        return data
+
+                    with self.assertRaisesRegex(ValueError, "during opening"):
+                        run_all(root / "campaign", exchange=exchange, preflight=lambda: True,
+                                host=lab, clock=lab, builds=lab.builds(root))
+                    self.assertEqual(seen, read_at)
+                    self.assertFalse(lab.departures)
+                    changes = ("lab auto", "lab stop", "ot br routeprf ", "ot br rioprf ", "ot br omrconfig ")
+                    self.assertFalse(any(cmd.startswith(changes) for _, cmd in lab.commands))
 
     def test_offline_receipt_check(self):
         with tempfile.TemporaryDirectory() as tmp:

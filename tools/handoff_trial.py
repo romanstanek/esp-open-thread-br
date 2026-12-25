@@ -108,8 +108,30 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
         require((address, mesh) == (baseline[k].address, baseline[k].mesh), "changed peer address")
 
 
+def opening_reader(exchange, boots=None):
+    """Check consecutive status reads before the first change of each pass."""
+    last = {}
+
+    def read(label, command):
+        text = exchange(label, command)
+        if command == "lab status":
+            current = parse_status(text)
+            if boots is not None:
+                require(current.boot_id == boots[BOARDS[label]], "boot changed since radio preflight")
+            if label in last:
+                prior = last[label]
+                require(current.router == prior.router and current.enabled == prior.enabled
+                        and current.routes == prior.routes, "gateway or identity changed during opening")
+                require(all(b >= a for a, b in zip(prior.counters, current.counters)),
+                        "forwarding counter decreased during opening")
+            last[label] = current
+        return text
+
+    return read
+
+
 def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
-        wired_source=None, prior_health=(), report_sha256=None):
+        wired_source=None, prior_health=(), report_sha256=None, status_dir=None, _campaign=None):
     """Require an exclusive owner, no outstanding handoff traces, verified dataset,
     automatic preferences and known OMR policy.
 
@@ -120,19 +142,34 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     require(btmf == (report_sha256 is not None), "select both btmf and a qualification digest")
     candidate = qualified_candidate(builds, report_sha256) if btmf else None
     images = withdrawal_images(builds, btmf)
+    boots = None
+    if status_dir is not None:
+        from btmf_fleet import check_attachment
+        require(candidate is not None, "radio preflight requires a qualified fleet")
+        boots = check_attachment(Path(builds), Path(status_dir), candidate["app_elf_sha256"])
+        require(all(boots.values()), "radio preflight continuity requires four boot IDs")
     root = Path(directory)
     root.mkdir(mode=0o700)
     require(preflight() is True, "owner preflight failed")
-    baseline = snapshot(exchange)
+    opening = opening_reader(exchange, boots)
+    if _campaign is not None:
+        now = snapshot(opening)
+        if not _campaign:
+            _campaign.update(now)
+        require(all(now[k].identity == _campaign[k].identity for k in BOARDS), "inconsistent handoff topology")
+        check_pair(opening, "m", "p", _campaign)
+    baseline = snapshot(opening)
+    if _campaign is not None:
+        require(all(baseline[k].identity == _campaign[k].identity for k in BOARDS), "inconsistent handoff topology")
     if candidate:
         require(all(baseline[k].elf == candidate["app_elf_sha256"][board] for k, board in BOARDS.items()),
                 "running board differs from selected fleet")
     require(all(baseline[k].elf == images[k] for k in BOARDS), "running board does not match build")
-    check_pair(exchange, "m", "p", baseline)
+    check_pair(opening, "m", "p", baseline)
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
     mapping = root / "peers.json"
-    capture_peers(root / "before", exchange, baseline, prefix, builds, btmf, clock)
+    capture_peers(root / "before", opening, baseline, prefix, builds, btmf, clock)
     radio_health([*prior_health, root / "before"], builds=builds, btmf=btmf)
 
     def status(k):
@@ -417,9 +454,9 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         if full_path:
             check_path_traces(stem, MODES[mode], staged)
 
-    def trial(a, b, c, cleanup):
+    def trial(a, b, c, cleanup, first_pair=None):
         nonlocal rollback_pair
-        target = pair(a, b)[c].address
+        target = (first_pair if first_pair is not None else pair(a, b))[c].address
         other_label = next(label for label in peers if label not in (a, b, c))
         other = peers[other_label]
         stem = root / f"session-{a}{b}"
@@ -574,11 +611,16 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     print("restored False", file=log)
 
     with runner_log() as f, private(root / "withdrawals.txt") as receipts:
+        # Validate the opening pair without arming an unexpectedly idle
+        # gateway. A failure here needs no mutation or restoration.
+        rotation = schedule(alternate)
+        require(rotation[0][:2] == ("m", "p"), "unexpected opening pair")
+        first_pair = check_pair(opening, "m", "p", baseline)
         try:
-            for a, b, c in schedule(alternate):
+            for index, (a, b, c) in enumerate(rotation):
                 print(f"{a}->{b} peer {c} arming", file=f, flush=True)
                 with ExitStack() as cleanup:
-                    result = trial(a, b, c, cleanup)
+                    result = trial(a, b, c, cleanup, first_pair if index == 0 else None)
                 print(f"{a}{b} final {b} {[result]!r}", file=f, flush=True)
             complete = True
         finally:
@@ -631,17 +673,19 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     return result
 
 
-def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False, report_sha256=None):
+def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False, report_sha256=None,
+            status_dir=None):
     """Keep one exclusive bench reservation across the four planned passes.
 
     Each pass restores the initial pair and checks the firmware before the
-    next pass can start. The aggregate describes coverage, including losses.
+    next pass can start. Optional status_dir binds the initial snapshot to
+    the saved four-board radio preflight. The aggregate describes coverage, including losses.
     """
     from handoff_matrix import matrix
 
     root = Path(directory)
     root.mkdir(mode=0o700)
-    initial = None
+    initial = {}
     restorations = {}
     secondary_replies = 0
     post_stop_replies = 0
@@ -653,25 +697,16 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     mapping = None
     wired_source = None
 
-    def check_session():
-        nonlocal initial
-        if preflight() is not True:
-            return False
-        now = snapshot(exchange)
-        if initial is None:
-            initial = now
-        check_pair(exchange, "m", "p", initial)
-        return True
-
     for mode in MODES:
         for alternate in (False, True):
             session = root / (mode + ("-alternate" if alternate else "-first"))
             if health:
                 # Even back-to-back reads must have distinct uptime seconds.
                 clock.sleep(1)
-            result = run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
+            result = run(session, mode, alternate=alternate, exchange=exchange, preflight=preflight,
                          host=host, clock=clock, builds=builds, btmf=btmf, wired_source=wired_source,
-                         prior_health=health, report_sha256=report_sha256)
+                         prior_health=health, report_sha256=report_sha256, _campaign=initial,
+                         status_dir=None if initial else status_dir)
             health.extend((session / "before", session / "after"))
             if wired_source is None:
                 wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())

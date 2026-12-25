@@ -56,6 +56,7 @@ assert streak(["ok"] * 2 + ["deny"] + ["ok"] * 3)["counter_streak"] == dict(
     first_poll_index=7, breaks=0, after_steer_s=6.2, before_withdrawal_s=0.8)
 assert result["survivor_total"] == dict(requests=3, replies=5, denied=0)
 assert result["survivor_windows"] == dict(
+    after_switch_and_withdrawal=None,
     through_first_new_poll=dict(requests=0, replies=2, denied=0),
     after_first_new_poll=dict(requests=3, replies=3, denied=0),
     across_withdrawal=dict(requests=1, replies=1, denied=0),
@@ -125,11 +126,24 @@ quiet = """0.2 m 8 9 1
 4.2 p 10 11 2
 5.2 p 11 12 2"""
 windows = analyze(quiet.splitlines(), ping((1,)))["survivor_windows"]
-assert windows == dict(through_first_new_poll=dict(requests=0, replies=0, denied=1),
+assert windows == dict(after_switch_and_withdrawal=dict(intervals=3, paired=3, requests=3, replies=3, denied=0),
+                       through_first_new_poll=dict(requests=0, replies=0, denied=1),
                        after_first_new_poll=dict(requests=3, replies=3, denied=0),
                        across_withdrawal=dict(requests=0, replies=0, denied=1),
                        withdrawal_poll_span_s=1.6, first_traffic_poll_index=3,
                        first_traffic_minus_withdrawal_s=2.2)
+# A batch spanning the stop must not be credited to the later intervals.
+later = batched.splitlines() + ["8.2 p 15 18 1", "9.2 p 16 18 1", "10.2 p 16 19 2"]
+assert analyze(later, ping(count=9))["survivor_windows"]["after_switch_and_withdrawal"] == dict(
+    intervals=3, paired=1, requests=2, replies=2, denied=1)
+assert analyze(STRADDLE.splitlines(), ping())["survivor_windows"]["after_switch_and_withdrawal"] == dict(
+    intervals=3, paired=3, requests=3, replies=3, denied=0)
+# The gateway changes after withdrawal. Exclude its first poll's traffic.
+# A batch, idle interval and denial give balanced totals but no clean pairs.
+balanced = quiet.splitlines()[:3] + [
+    "2.2 p 9 10 2", "3.2 p 11 12 2", "4.2 p 11 12 2", "5.2 p 12 13 3"]
+assert analyze(balanced, ping())["survivor_windows"]["after_switch_and_withdrawal"] == dict(
+    intervals=3, paired=0, requests=3, replies=3, denied=1)
 no_traffic = quiet.splitlines()[:4] + ["3.2 p 8 9 2", "4.2 p 8 9 2", "5.2 p 8 9 2"]
 windows = analyze(no_traffic, ping())["survivor_windows"]
 assert windows["first_traffic_poll_index"] is windows["first_traffic_minus_withdrawal_s"] is None

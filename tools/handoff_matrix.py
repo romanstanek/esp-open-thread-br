@@ -88,6 +88,15 @@ def switch_summary(trials):
     return groups
 
 
+def survivor_summary(trials):
+    """Sum observed windows only. Missing follow-up polls leave totals unknown."""
+    windows = [t["survivor_windows"]["after_switch_and_withdrawal"] for t in trials]
+    observed = [w for w in windows if w is not None]
+    return dict(observed_trials=len(observed), missing_trials=len(windows) - len(observed),
+                **{key: sum(w[key] for w in observed) if observed else None
+                   for key in ("intervals", "paired", "requests", "replies", "denied")})
+
+
 def totals(trials, *, preflight=False):
     lost = sum(t["sent"] - t["received"] for t in trials)
     lossless = [t for t in trials if t["received"] == t["sent"]]
@@ -99,6 +108,7 @@ def totals(trials, *, preflight=False):
                 warned_missing=sum(len(t["warned_missing"]) for t in trials),
                 warned_late=sum(len(t["warned_late"]) for t in trials),
                 counter_timing=counter_summary(trials),
+                after_switch_and_withdrawal=survivor_summary(trials),
                 switch_timing=switch_summary(trials),
                 loss_by_first_new_poll=loss_by_switch(trials),
                 gateway_vs_withdrawal={phase: sum(t["gateway_vs_withdrawal"] == phase for t in trials)

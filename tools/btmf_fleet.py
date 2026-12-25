@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from fleet_endurance import PROFILES, build_directory
-from pair_preflight import capture
+from pair_preflight import capture_text
 from restore_trial import status_boot_id
 from verify import echo_queue_project, echo_reply_project, first_ra_project, frag_timeout_project, read_flags, verify
 
@@ -123,20 +123,23 @@ def check_radio_lines(board, rows):
 
 
 def check_attachment(root, status_dir, identities):
-    """Require one coherent pre-fault snapshot per member of the four-router lab."""
+    """Validate the four pre-fault snapshots and return boot IDs by board."""
     # handoff_peers imports check_btmf_profile from this module.
     from handoff_peers import boot_capable
 
     routers = []
+    boots = {}
     for board in PROFILES:
         path = status_dir / f"{board}.log"
         flags = read_flags(root / build_directory(board, btmf=True))
-        router = capture(path, flags, identities[board])
+        text = path.read_text()
+        router = capture_text(text, flags, identities[board])
         if router["identity"] is None:
             raise ValueError(f"{board}: missing router identity")
-        lines = [line.strip() for line in path.read_text().splitlines()]
+        lines = [line.strip() for line in text.splitlines()]
         key = "p4_boot_id" if board == "p4" else "uart_boot_id"
-        if bool(status_boot_id(lines, key)) != boot_capable(root, board, True):
+        boots[board] = status_boot_id(lines, key)
+        if bool(boots[board]) != boot_capable(root, board, True):
             raise ValueError(f"{board}: boot ID inconsistent with firmware")
         routers.append(router)
         check_radio_lines(board, lines)
@@ -145,6 +148,7 @@ def check_attachment(root, status_dir, identities):
             len({r["identity"][0] for r in routers}) != len(routers) or
             sum(r["role"] == "leader" for r in routers) != 1):
         raise ValueError("expected four distinct routers on one channel and partition with one leader")
+    return boots
 
 
 if __name__ == "__main__":

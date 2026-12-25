@@ -1274,6 +1274,19 @@ MP10 for both peers. After console closure both peers again returned
 three of three full-size probes. This verifies restored MP10 transit.
 It does not establish P4 transit, automatic recovery or failover.
 
+An [offline replay of 28 earlier physical handoffs](FAILOVER-PLAN.md#survivor-counter-replay)
+found eight with P4 as survivor. After both withdrawal and the observed
+gateway change, P4 counted 115 requests and 115 replies with no denials.
+These records predate the interruption. The Mac still selected MP10
+for both peers at the subsequent read-only route check.
+
+The development runner now compares saved radio preflight boot IDs
+with live opening polls when supplied with `status_dir`. Simulated
+restarts on each of the four boards failed that comparison. The
+discovery runner also rechecks all four hosts after capture starts,
+before enabling mDNS. The retained `a261523` fleet passed 48 simulated
+handoffs with four restorations and 48 synthetic discovery queries.
+
 The [offline receipt check](docs/four-board-failover-checklist.md#before-reserving-the-bench)
 now rejects the installed baseline before invoking the console owner.
 Candidate `a261523` passed that check and 48 simulated handoffs with

@@ -540,6 +540,32 @@ class Driver(unittest.TestCase):
                     self.assertEqual(lab.console.phase, "local")
                     self.assertFalse(lab.queries or lab.removals or lab.active)
 
+    def test_reboot_during_capture_startup_before_first_toggle(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(split_trial.btmf_fleet, "read_flags", side_effect=reg.flags), \
+                patch("handoff_peers.boot_capable", return_value=True):
+            save_preflight(Path(folder), pub.DIGESTS)
+            for board in pub.DIGESTS:
+                lab = Bench()
+                capture = lab.capture
+
+                @contextmanager
+                def reboot(path):
+                    with capture(path) as flush:
+                        self.assertEqual(path.name, "both.pcap")
+                        # Keep SRP sessions and counters unchanged across the reboot.
+                        key = board, "lab status"
+                        boot = pub.boot_line(board)
+                        lab.replies[key] = lab.replies[key].replace(boot, boot[:-16] + "0123456789abcdef")
+                        yield flush
+
+                with self.subTest(board=board), patch.object(lab, "capture", reboot), \
+                        patch.object(lab, "exchange", wraps=lab.exchange) as calls:
+                    with self.assertRaisesRegex(ValueError, "topology changed during discovery"):
+                        lab.execute(preflight=Path(folder))
+                    self.assertFalse(any(cmd.startswith("lab srp mdns ") for (_, cmd), _ in calls.call_args_list))
+                    self.assertFalse(lab.queries or lab.removals or lab.active)
+
     def test_rotation(self):
         lab = Bench()
         result = lab.execute()

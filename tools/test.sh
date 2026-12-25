@@ -163,6 +163,7 @@ python3 tests/handoff_matrix.py
 python3 tests/handoff_peers.py
 python3 tests/handoff_rotation.py
 python3 tests/handoff_guard.py
+python3 tests/handoff_health.py
 python3 tests/handoff_topology.py
 python3 tests/handoff_mac.py
 python3 tests/handoff_trial.py

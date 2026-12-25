@@ -19,6 +19,9 @@ leave the separation and one-way counts unknown.
 
 survivor_windows splits the total at the first poll showing the new gateway.
 The withdrawal interval is counted separately and can cover multiple probes.
+after_switch_and_withdrawal starts at the later of the first new gateway
+poll and the first poll after withdrawal. With no later poll it is null.
+Paired intervals reflect counter deltas, not individual packet identities.
 First traffic is the first request or reply increase over the same baseline
 as counter_timing, ignoring denials. Poll indices start at zero.
 
@@ -89,7 +92,14 @@ def deltas(first, last):
 def survivor_windows(polls, start, switch, cut, withdraw):
     base = polls[start - 1]
     active = next((i for i in range(start, len(polls)) if polls[i][2:4] != base[2:4]), None)
-    return dict(through_first_new_poll=deltas(polls[0], polls[switch]),
+    first = max(cut, switch)
+    tail = None
+    if first + 1 < len(polls):
+        paired = sum(deltas(polls[i-1], polls[i]) == dict(requests=1, replies=1, denied=0)
+                     for i in range(first+1, len(polls)))
+        tail = dict(intervals=len(polls)-1-first, paired=paired, **deltas(polls[first], polls[-1]))
+    return dict(after_switch_and_withdrawal=tail,
+                through_first_new_poll=deltas(polls[0], polls[switch]),
                 after_first_new_poll=deltas(polls[switch], polls[-1]),
                 across_withdrawal=deltas(polls[cut-1], polls[cut]),
                 withdrawal_poll_span_s=float(polls[cut][0] - polls[cut-1][0]),

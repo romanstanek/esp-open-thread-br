@@ -137,6 +137,9 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         path = directory / "both.pcap"
         opened = clock.time_ns()
         with capture(path):
+            # Tap startup can outlast a reboot. SRP counters alone cannot
+            # establish that the same four hosts still own this trial.
+            split_trial.check_hosts(live, expected, forwarding)
             set_enabled(True)
             clock.sleep(5)
             browse()

@@ -64,8 +64,15 @@ local evidence or print a plan. Physical steps require an attended bench.
 - [ ] Start with MP10 automatic and P4 custom low on the shared OMR.
   Keep S3 and Waveshare attached with routing idle. Follow the
   [exclusive-owner runner](../FAILOVER-PLAN.md#repeat-each-direction-with-the-other-echo-peer)
-  using `handoff_trial.run_all`, `btmf=True` and the independent report
-  digest. Run both peer assignments for immediate and staged withdrawal.
+  using the current development checkout's `handoff_trial.run_all`,
+  `btmf=True`, the independent report digest and `status_dir` pointing
+  to the saved radio preflight logs. The runner bundled with `a261523`
+  predates this argument. It takes four boot IDs to link the saved
+  preflight to the first live poll. During each pass opening, changes
+  in identity or routing state and decreases in forwarding counters
+  stop the run. These checks cannot detect a reset that happened
+  before the saved observations or prevent USB resets.
+  Run both peer assignments for immediate and staged withdrawal.
   Arrange [48 handoff captures and four restoration captures](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
   before starting. Include [both peer streams](../FAILOVER-PLAN.md#probe-both-independent-peers-before-staged-withdrawal)
   in each staged trial capture and retain `session-xy.other`.
