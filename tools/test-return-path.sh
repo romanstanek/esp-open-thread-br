@@ -25,6 +25,7 @@ grep '^PASS  ' "$build/echo-metrics.log"
 OT_NEXUS_SEED=1 "$build/openbr-echo-metrics" --host-echo > "$build/host-echo.log"
 grep -Fx 'PASS  locator-only OpenThread echo and simulated host response' "$build/host-echo.log"
 python3 tests/host_echo_lwip.py "$build" --seeds 5
+python3 tests/esp_echo_queue.py "$build" --seeds 5
 python3 tests/echo_timing_replay.py
 echo_seeds=(1 4 16 30 87)
 for seed in "${echo_seeds[@]}"; do

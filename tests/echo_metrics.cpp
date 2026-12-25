@@ -8,6 +8,7 @@
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "../main/echo_metrics.h"
+#include "esp_echo_queue.h"
 
 using namespace ot;
 using namespace ot::Nexus;
@@ -270,12 +271,17 @@ extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcom
 }
 
 extern "C" int host_echo_lwip(const uint8_t *request, uint8_t *reply, bool reject);
+#include "echo_pressure.hpp"
 
 // Mirror esp_openthread_netif_glue_init's filtering and echo mode. The
-// callback hands the packet to either a stub or lwIP, without ESP queues.
+// callback hands the packet to either a stub or lwIP.
+enum class HostMode { Stub, Lwip, Missed, Full, Pending, Coalesced };
 static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, const lab_echo_metrics &right,
-                     bool lwip)
+                     HostMode scenario)
 {
+    const bool lwip = scenario != HostMode::Stub;
+    const bool pressure = scenario == HostMode::Full || scenario == HostMode::Pending || scenario == HostMode::Coalesced;
+    const bool queue = pressure || scenario == HostMode::Missed;
     struct Host {
         uint8_t request[80]; // IPv6, ICMPv6 echo header, 32 bytes of ping data
         unsigned count;
@@ -295,11 +301,16 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
     }, &host);
     otIp6SetReceiveFilterEnabled(ot, true);
     otIcmp6SetEchoMode(ot, OT_ICMP6_ECHO_HANDLER_RLOC_ALOC_ONLY);
-    enum Mode { Silent, Stub, Accepted, Rejected, Delayed, Locator };
+    enum Mode { Silent, Stub, Accepted, Rejected, Delayed, MissWake, DrainBoth, Locator };
+    if (queue && !pressure) echo_queue_start(ot);
+    uint32_t missedStart = 0;
+    uint16_t missedSeq = 0;
     uint16_t previous = 0;
     bool havePrevious = false;
     auto probe = [&](Mode mode) {
         const uint32_t start = otPlatAlarmMilliGetNow();
+        unsigned depth = 0, wakes = 0;
+        if (queue) VerifyOrQuit(echo_queue_depth() == unsigned(mode == DrainBoth) && !echo_queue_wakes());
         const auto requests = right.requests, replies = left.replies;
         const auto before = host.count;
         const auto handled = handling.count;
@@ -345,7 +356,21 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
                 p[42] = uint8_t(~sum >> 8);
                 p[43] = uint8_t(~sum);
             }
-            if (mode == Accepted || mode == Delayed) {
+            if (queue) {
+                const bool miss = mode == MissWake;
+                const int pushed = echo_queue_push(output, miss);
+                depth = echo_queue_depth();
+                wakes = echo_queue_wakes();
+                VerifyOrQuit(pushed == (miss ? 2 : 0) && depth == (mode == DrainBoth ? 2u : 1u) &&
+                             wakes == unsigned(!miss));
+                if (miss) {
+                    missedStart = start;
+                    missedSeq = seq;
+                } else {
+                    echo_queue_drain();
+                    VerifyOrQuit(!echo_queue_depth() && !echo_queue_wakes());
+                }
+            } else if (mode == Accepted || mode == Delayed) {
                 // Same attached-device settings as ESP's netif glue. Submit
                 // directly here instead of modeling its eventfd and queue.
                 otMessageSettings settings{};
@@ -369,19 +394,41 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
             }
         }
         sim.AdvanceTime(mode == Delayed ? 100 : 1050);
-        const unsigned observed = mode != Silent && mode != Rejected;
+        const unsigned observed = mode != Silent && mode != Rejected && mode != MissWake;
         const unsigned success = observed && mode != Delayed;
         VerifyOrQuit(handling.count == handled + 1 && handling.instance == ot && handling.seq == seq &&
                      handling.outcome == (mode == Locator ? 'q' : 's'));
         VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success &&
                      host.count - before == unsigned(mode != Locator) && right.requests == requests + 1 &&
-                     left.replies - replies == observed);
+                     left.replies - replies == observed + unsigned(mode == DrainBoth));
         if (success) VerifyOrQuit(result.seq == seq);
-        const auto slot = replies % LAB_ECHO_DEPTH;
+        auto slot = replies % LAB_ECHO_DEPTH;
+        uint32_t late = 0;
+        if (mode == DrainBoth) {
+            // Queue order need not determine radio arrival order. Require
+            // exactly one callback for each sequence and only one CLI reply.
+            const auto other = (replies + 1) % LAB_ECHO_DEPTH;
+            const auto old = left.history.reply[slot] == missedSeq ? slot : other;
+            slot = old == slot ? other : slot;
+            VerifyOrQuit(start - missedStart == 30000 && left.history.reply[old] == missedSeq);
+            late = left.history.reply_ms[old] - missedStart;
+            VerifyOrQuit(late >= 30250 && late <= 31300);
+        }
         if (observed) VerifyOrQuit(left.history.reply[slot] == seq);
         const uint32_t elapsed = observed ? left.history.reply_ms[slot] - start : 0;
         if (mode == Delayed) VerifyOrQuit(elapsed >= 1200 && elapsed <= 1300);
-        if (lwip) {
+        if (queue) {
+            VerifyOrQuit(echo_queue_depth() == unsigned(mode == MissWake) && !echo_queue_wakes());
+            if (success) VerifyOrQuit(result.rtt == elapsed && elapsed < 1000);
+            printf("queue_echo target=%s seq=%u outcome=%c callback=%u push=%s depth=%u wakes=%u delivered=%u received=%u start_ms=%u\n",
+                   mode == Locator ? "rloc" : "mleid", unsigned(seq), handling.outcome, host.count - before,
+                   mode == Locator ? "bypass" : mode == MissWake ? "failed" : "ok",
+                   depth, wakes, unsigned(left.replies - replies), result.received, unsigned(start));
+            if (mode == DrainBoth) printf("queue_late seq=%u elapsed_ms=%u\n", unsigned(missedSeq), unsigned(late));
+            sim.AdvanceTime(28700);
+            VerifyOrQuit(left.replies - replies == observed + unsigned(mode == DrainBoth) &&
+                         right.requests == requests + 1 && result.callbacks == success && result.completed == 1);
+        } else if (lwip) {
             const uint32_t requestMs = right.history.req_ms[requests % LAB_ECHO_DEPTH] - start;
             VerifyOrQuit(requestMs <= 250);
             printf("lwip_echo target=%s seq=%u outcome=%c callback=%u output=%s received=%u reply_ms=%d start_ms=%u request_ms=%u\n",
@@ -395,7 +442,18 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
                    host.count - before, unsigned(mode == Stub), result.received, handling.outcome);
         }
     };
-    if (lwip) {
+    if (pressure) {
+        QueuePressure(sim, a, b, left, right, host.request, host.count,
+                      scenario == HostMode::Coalesced ? 10 : scenario == HostMode::Pending ? 1 : 0);
+        previous = handling.seq;
+        havePrevious = true;
+        probe(Accepted);
+    } else if (queue) {
+        probe(Accepted);
+        probe(MissWake);
+        probe(DrainBoth);
+        probe(Accepted);
+    } else if (lwip) {
         probe(Accepted);
         probe(Rejected);
         probe(Accepted);
@@ -407,7 +465,9 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
     }
     probe(Locator);
     otIp6SetReceiveCallback(ot, nullptr, nullptr);
-    puts(lwip ? "PASS  locator-only OpenThread echo and lwIP output recovery" :
+    puts(pressure ? "PASS  queue saturation and fresh ping after drain" :
+         queue ? "PASS  retained lwIP response and fresh ping after missed queue notification" :
+         lwip ? "PASS  locator-only OpenThread echo and lwIP output recovery" :
                 "PASS  locator-only OpenThread echo and simulated host response");
 }
 
@@ -416,8 +476,13 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--edge")) return EdgeTrial(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--keep-edge-down")) return EdgeTrial(argv[2], false);
     bool loss = argc == 2 && !strcmp(argv[1], "--loss");
-    bool lwipEcho = argc == 2 && !strcmp(argv[1], "--lwip-echo");
-    bool hostEcho = lwipEcho || (argc == 2 && !strcmp(argv[1], "--host-echo"));
+    HostMode scenario = HostMode::Stub;
+    if (argc == 2 && !strcmp(argv[1], "--queue-echo")) scenario = HostMode::Missed;
+    if (argc == 2 && !strcmp(argv[1], "--lwip-echo")) scenario = HostMode::Lwip;
+    if (argc == 2 && !strcmp(argv[1], "--full-queue")) scenario = HostMode::Full;
+    if (argc == 2 && !strcmp(argv[1], "--pending-queue")) scenario = HostMode::Pending;
+    if (argc == 2 && !strcmp(argv[1], "--coalesced-queue")) scenario = HostMode::Coalesced;
+    bool hostEcho = scenario != HostMode::Stub || (argc == 2 && !strcmp(argv[1], "--host-echo"));
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
     bool fixed = argc == 3 && !strcmp(argv[1], "--promotion-ms");
@@ -471,7 +536,7 @@ int main(int argc, char **argv)
     if (hostEcho) {
         sim.AdvanceTime(120000);
         VerifyOrQuit(b.Get<Mle::Mle>().IsRouter());
-        HostEcho(sim, a, b, left, right, lwipEcho);
+        HostEcho(sim, a, b, left, right, scenario);
         return 0;
     }
     if (deadline) {

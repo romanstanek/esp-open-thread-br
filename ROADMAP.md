@@ -239,10 +239,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 40 hours 40 minutes the four boards had 489 samples
-with no reported health issues. All 19,520 wired replies arrived through
-MP10, including three that took at least one second. Of 9,760 mesh
-probes, 9,759 returned. In round 2762 the P4 CLI
+zero-loss check. At 41 hours the four boards had 493 samples
+with no reported health issues. All 19,680 wired replies arrived through
+MP10, including three that took at least one second. Of 9,840 mesh
+probes, 9,839 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -263,15 +263,24 @@ In [200 Nexus trials with the pinned lwIP responder](docs/health.md#distinguishi
 an output error and a delayed submission both caused a one-second
 timeout. Only the latter produced a late reply callback. The soak
 analyzer measured a median 950 ms of excess return time for a 950 ms
-hold. All 400 next probes succeeded on the same interface. The ESP
-transmit queue and the physical cause of the two losses remain unverified.
+hold. All 400 next probes succeeded on the same interface.
+
+The [ESP transmit queue simulation](docs/health.md#esp-transmit-queue-and-missed-wakeups)
+compiled the pinned SDK transmit and drain functions. In 200 trials
+one injected notification failure left a reply queued until the next
+ping released both replies. In 600 saturation trials a single pending
+notification was sufficient to drain ten messages when service resumed.
+Without any pending signal, two further sends failed to wake the full
+queue and the harness supplied a wake. Hardware queue behavior and
+the physical cause of the two losses remain unverified.
 
 The earlier host run passed the echo and failover checks, then stopped at
 the upstream pending-name assertion. The client drew 1,048 ms against
 a 1,000 ms wait. A controlled replay confirmed the overrun. A separate
 run from the SRP suite through the final multicast check passed with
 fresh draws. The original run remains a failure. The subsequent full
-host suite including the lwIP echo test passed in one run.
+host suites including the lwIP echo and ESP queue tests each passed
+in one run.
 
 In a [four-router Nexus trial](docs/health.md#direct-radio-link-recovery-with-four-routers),
 all 4,200 probes through the follow-up period succeeded with the direct

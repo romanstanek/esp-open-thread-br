@@ -431,6 +431,58 @@ fill the device transmit queue or reproduce the cause of either
 physical timeout. A future bench capture needs host output and queue
 observations to distinguish rejection from loss after submission.
 
+#### ESP transmit queue and missed wakeups
+
+The [queue test](../tests/esp_echo_queue.py) compiles the pinned
+`openthread_netif_transmit`, `notify_packets_pending` and
+`process_thread_transmit` functions from ESP-IDF. The [build rule](../tests/esp_echo_queue.cmake)
+checks the source digest and the firmware's ten-entry queue setting.
+The [host adapter](../tests/esp_echo_queue.c) substitutes single-threaded
+queue, lock and eventfd operations. OpenThread allocates, copies, frees
+and submits real messages. The lwIP responder supplies the reply bytes.
+The test bypasses the ESP driver wrapper and calls the transmit function
+directly after capturing each reply.
+
+In `--queue-echo` one eventfd write fails **after** the reply enters
+the queue. The SDK returns an error and leaves that message queued.
+With no intervening traffic, the next probe 30 seconds later triggers
+a successful write. The queue drains both replies. In all 200 runs
+the old sequence appeared in the sender's history 30,250–30,252 ms
+after its original command started. The CLI credited only the new
+sequence. The following mesh-local ping and locator control succeeded.
+
+Three separate saturation controls defer queue service while Nexus
+continues processing Thread traffic. Twelve probes start 1.3 seconds
+apart. The SDK retains ten replies and frees the next two when enqueue
+fails. Those two attempts do not reach the notification step. The
+first service opportunity is at 15.6 seconds.
+
+| Mode | Successful writes | Result when service resumes |
+| --- | ---: | --- |
+| `--coalesced-queue` | 10 | A single eventfd read drains the queue |
+| `--pending-queue` | 1, on the tenth reply | The single pending wake also suffices |
+| `--full-queue` | 0 | All ten remain queued for another second, then the test injects a wake |
+
+Each row passed 100 seeds with TREL and 100 without. In all 600 runs,
+the sender observed all ten retained sequences exactly once after
+drain, neither rejected sequence and no CLI credit for the late
+replies. A fresh ping then succeeded. The zero-write control needed
+external intervention. It provides no evidence of autonomous recovery.
+
+The pinned VFS implementation normally accepts an eight-byte task
+write to a valid eventfd. Queue saturation alone does not explain a
+failed write. These failures are injected. The tests do not model
+ESP scheduling or establish why the physical probes timed out. On
+hardware, distinguish admission, notification, dequeue and the return
+from `otIp6Send` before attributing a timeout to a missed wake.
+
+After building both Nexus profiles, reproduce the full comparison with
+
+```sh
+python3 tests/esp_echo_queue.py build-ot-return --seeds 100
+python3 tests/esp_echo_queue.py build-ot-radio --seeds 100
+```
+
 #### Router neighbor history
 
 The FTD host registers one OpenThread neighbor table callback under
