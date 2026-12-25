@@ -324,6 +324,9 @@ int main(int argc, char **argv)
                          !strcmp(transit, "peer-return") || !strcmp(transit, "retry-50") ||
                          !strcmp(transit, "retry-100") || !strcmp(transit, "retry-250") ||
                          !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250") ||
+                         !strcmp(transit, "four-stop-rolling") || !strcmp(transit, "stop-rolling") ||
+                         !strcmp(transit, "four-stop-now") || !strcmp(transit, "four-stop-adaptive") ||
+                         !strcmp(transit, "four-stop-wait") || !strcmp(transit, "four-stop-witness") ||
                          !strcmp(transit, "stop-now") || !strcmp(transit, "stop-later") ||
                          !strcmp(transit, "stop-staged") || !strcmp(transit, "stop-isolated") ||
                          !strcmp(transit, "leader-scan-119") || !strcmp(transit, "leader-wake-119") ||

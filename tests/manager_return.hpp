@@ -18,7 +18,7 @@ struct ManagerReturn
     const char *stop = nullptr;
     unsigned rxBefore = 0;
 
-    bool atWithdrawal = false, atWitness = false;
+    bool atWithdrawal = false, atWitness = false, rolling = false;
     int priorCache = -1;
     unsigned long long priorRoutes = 0;
 
@@ -271,8 +271,15 @@ struct ManagerReturn
             if (localWait && delay == 500)
             {
                 priorCache = Locator(&a.GetInstance(), echo.dst);
-                if (!atWithdrawal && !atWitness) priorRoutes = Reachable(a);
+                if (!atWithdrawal && !atWitness && !rolling) priorRoutes = Reachable(a);
             }
+        }
+        // Alternating probes put a small request exactly one second
+        // before every full-size original. Keep just that observation.
+        if (rolling && (trial == id || committed) && delay == 900)
+        {
+            priorRoutes = Reachable(a);
+            printf("withdraw_rolling ms=%u before=%llx\n", ms, priorRoutes);
         }
         ingress[id] = useA ? 'A' : 'B';
         const bool admit = !useA || installed;

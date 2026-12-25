@@ -14,9 +14,9 @@ POLICIES = WAIT_MODES
 
 
 class Arm:
-    def __init__(self, log, order, mode, baseline):
+    def __init__(self, log, order, mode, baseline, *, four=False):
         self.mode = mode
-        self.trace, self.totals, _ = check(log, order, mode, baseline)
+        self.trace, self.totals, _ = check(log, order, mode, baseline, four=four)
         self.lines = log.read_text().splitlines()
         self.tx = validate(self.lines, self.trace)
         self.sizes = {}
@@ -120,7 +120,7 @@ def compare(adaptive, candidate):
                 break
         else:
             normalized = [line.replace(f"prepare mode={candidate.mode} ", f"prepare mode={ADAPTIVE} ")
-                          for line in candidate.lines if not line.startswith(("withdraw_growth", "withdraw_snapshot", "withdraw_witness"))]
+                          for line in candidate.lines if not line.startswith(("withdraw_growth", "withdraw_snapshot", "withdraw_witness", "withdraw_rolling"))]
             if normalized != adaptive.lines:
                 raise RuntimeError("local observation changed a trace without deferral")
     changes = Counter()

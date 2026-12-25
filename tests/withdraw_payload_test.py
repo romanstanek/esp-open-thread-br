@@ -73,6 +73,8 @@ def mixed(order, mode, *, full_arrival=0, polls=(), refresh=((1025, -1), (3072, 
             continue
         rid = int(line.split()[1][3:])
         size = odd if rid % 2 else even
+        if mode == "stop-rolling" and not size and rid >= 150:
+            lines.insert(-1, f"withdraw_rolling ms={(rid-1)*1000} before=2")
         lines.append(f"withdraw_frame id={rid} bytes={size}")
         if mode == "stop-now" or rid not in (151, 152):
             continue
@@ -224,6 +226,15 @@ class WaitRetry(unittest.TestCase):
                 self.trial("stop-snapshot", polls=polls, change=lambda text: text.replace(row, replacement))
         with self.assertRaises(RuntimeError):
             self.trial("stop-growth", polls=polls, change=lambda text: text+"\n"+row)
+
+    def test_rolling_uses_immediately_preceding_sample(self):
+        for order, ms in (("small-first", 150000), ("large-first", 149000)):
+            polls = [(1025, 2, -1, 2), (1025, 2, -1, 10)]
+            self.assertCountEqual(self.trial("stop-rolling", polls=polls, order=order)[1], [545, 920])
+            row = f"withdraw_rolling ms={ms} before=2"
+            for replacement in ("", row+"0", row+"\n"+row, row.replace(str(ms), str(ms-1))):
+                with self.assertRaises(RuntimeError):
+                    self.trial("stop-rolling", polls=polls, order=order, change=lambda text: text.replace(row, replacement))
 
     def test_witness_before_probe(self):
         polls = [(1025, 2, -1, 2), (1025, 2, -1, 10)]

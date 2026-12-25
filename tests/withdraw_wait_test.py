@@ -50,7 +50,7 @@ class WaitComparison(unittest.TestCase):
 
     def test_growth_requires_matching_cache_and_passive_observations(self):
         base = arm("stop-adaptive")
-        for mode in ("stop-growth", "stop-snapshot", "stop-witness"):
+        for mode in ("stop-growth", "stop-snapshot", "stop-witness", "stop-rolling"):
             candidate = arm(mode, [(1025, 2, 3072, 10)])
             self.assertEqual(compare(base, candidate)[0]["equal"], 1)
             candidate.lines.append("unexpected")

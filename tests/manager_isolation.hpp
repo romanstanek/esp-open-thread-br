@@ -1,6 +1,7 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "manager_transit.hpp"
 #include "manager_return.hpp"
+#include "manager_four.hpp"
 #include "manager_contact.hpp"
 #include "manager_silence.hpp"
 #include "manager_second.hpp"
@@ -84,6 +85,9 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     AddressTimeline timeline;
     WeightIngress requests;
     ManagerReturn handoff;
+    FourthRouter newcomer;
+    const bool four = transit && !strncmp(transit, "four-", 5);
+    if (four) transit += 5;
     QuietLeader observer;
     const bool second = transit && !strncmp(transit, "leader-", 7);
     if (second)
@@ -105,7 +109,9 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         if (mixed && getenv("OPENBR_WITHDRAW_TX")) WeightIngress::originUs = echo.cutUs;
         handoff.atWithdrawal = !strcmp(transit, "stop-snapshot");
         handoff.atWitness = !strcmp(transit, "stop-witness");
-        handoff.localWait = handoff.atWithdrawal || handoff.atWitness || !strcmp(transit, "stop-growth");
+        handoff.rolling = !strcmp(transit, "stop-rolling");
+        handoff.localWait = handoff.atWithdrawal || handoff.atWitness || handoff.rolling ||
+                            !strcmp(transit, "stop-growth");
         handoff.waitForHop = !strcmp(transit, "stop-wait");
         handoff.fixedWait = !strcmp(transit, "stop-wait-fixed");
         handoff.early = !strcmp(transit, "stop-early") || !strcmp(transit, "stop-refresh-early");
@@ -113,6 +119,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         handoff.adaptive = handoff.localWait || handoff.waitForHop || handoff.fixedWait || handoff.refresh || handoff.early ||
                            !strcmp(transit, "stop-adaptive");
         VerifyOrQuit(!handoff.adaptive || mixed);
+        VerifyOrQuit(!four || mixed);
         if (mixed) printf("withdraw_payload bytes=%s\n", first == 48 ? "small-first" : "large-first");
         else printf("withdraw_payload bytes=%u\n", first - 48);
         printf("withdraw_phase us=%u\n", unsigned(echo.cutUs % 1000));
@@ -156,6 +163,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
             bool stopped = echo.stoppedB;
             if (returning) handoff.Probe(a, b, peer, leader, live, echo, requests, ms - 1, stable);
             else TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
+            if (four && !stopped && echo.stoppedB) newcomer.Join(sim, a, ms-1);
             if (second && !stopped && echo.stoppedB) observer.contact.Pin(b, live.omr, ms-1);
         }
         if (handoff.delay && (ms - 1) % 1000 == handoff.delay)
@@ -170,6 +178,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         if (peerChild && peer.Get<Mle::Mle>().IsRouter()) printf("router_peer ms=%u\n", ms);
         if (child && a.Get<Mle::Mle>().IsRouter()) printf("router_a ms=%u\n", ms);
 #ifdef OPENBR_WEIGHT_WIRE
+        if (four) newcomer.Poll(a, ms);
         if (returning)
         {
             if (peerChild && peer.Get<Mle::Mle>().IsRouter()) handoff.peerUpgrade = ms;
@@ -233,6 +242,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     if (renumber) timeline.Finish(leader, live, echo);
     if (transit)
     {
+        if (four) newcomer.Finish(a, original);
         if (returning) handoff.Finish(a, b, peer, echo, cut);
         VerifyOrQuit(requests.submitted + handoff.denied == 285);
         for (unsigned id = 1; id <= echo.sent; ++id)

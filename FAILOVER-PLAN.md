@@ -4013,6 +4013,67 @@ can release the wait in a larger mesh. The three-node result does not
 establish firmware behavior, safety for non-idempotent traffic or
 physical recovery.
 
+#### An unrelated fourth Thread router during withdrawal
+
+The [four-node simulation](tests/withdraw_four.py) creates another
+Thread device after the first original at withdrawal. The simulated LAN
+host remains separate. The newcomer copies A's dataset, joins over the
+simulated radio and requests promotion after attachment. Record its
+router locator, the first time A can route to it and its final membership
+in the same partition with the same dataset. The newcomer runs no border
+routing manager. This experiment has two gateways and two Thread devices.
+
+The prior witness snapshot stays fixed. The new `stop-rolling` arm
+instead records reachable router IDs at the immediately preceding small
+probe, one second before each full-size original. Both arms retain the
+child-to-absent cache check and the same 500–750 ms wait. A route that
+appeared earlier than that small probe can no longer release the wait
+just because it was absent at handoff.
+
+Run after building the two weight-recovery profiles. The three-node
+runner includes the new arm. Four-node logs have separate filenames.
+
+```sh
+for build in build-ot-weight-recovery-board build-ot-weight-recovery
+do
+    python3 tests/withdraw_four.py "$build" 100
+    python3 tests/withdraw_four.py "$build" 100 --first-seed 101
+    python3 tests/withdraw_wait.py "$build" 450
+done
+```
+
+Across 400 four-node trials (seeds 1–100, both size orders and timer
+profiles), each arm sent 58,963 originals and 89 retries. No peer
+received both IDs for a request. All misses were unanswered.
+
+| Full-size retry rule | Timely | Missed | Gained vs 500 ms | Lost vs 500 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ms | 58,945 | 18 | 0 | 0 |
+| Witness snapshot | 58,946 | 17 | 1 | 0 |
+| Preceding small probe | 58,951 | 12 | 6 | 0 |
+| Peer-aware wait | 58,951 | 12 | 6 | 0 |
+
+In six of 49 full-size retry decisions the newcomer was the only
+additional reachable router relative to the witness snapshot. The
+destination had no next hop, yet that new bit released the retry.
+All six missed. Sampling at the preceding small probe recovered five
+of them. Across the original 1,800 three-node cases, the updated rule
+retained all 21 gains and matched every peer-aware deadline outcome.
+
+Seeds 101–200 added another 400 trials, 59,453 originals and 85 retries
+per arm. The adaptive and witness rules each missed 19 deadlines. The
+preceding-probe and peer-aware rules each missed ten (two late, eight
+unanswered). All nine additional gains involved the newcomer releasing
+a witness retry without a next hop to the peer. Across both sets the
+preceding-probe rule reduced misses from 37 to 22 with no new misses.
+The peer-aware rule matched its deadline outcome for every request.
+
+The fourth node always began joining at withdrawal. A route appearing
+in the final second before the original or during the retry window can
+still mislead this rule. The simulation uses an external timeout signal
+and no change to firmware. Check later joins and multiple simultaneous
+promotions before considering a deployment.
+
 #### Selective child locator refresh at retry
 
 Can A use the host timeout and its local cache to repair those 28

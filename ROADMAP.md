@@ -193,7 +193,12 @@ IDs and destination cache. Sampling at withdrawal lost one previously
 timely reply when the peer promoted during the probe. In the final
 200 trials the earlier snapshot neither gained nor lost a deadline.
 The harness still supplies the host timeout and handoff timing.
-Larger meshes and physical handoffs remain unverified.
+
+In [800 four-node simulations](FAILOVER-PLAN.md#an-unrelated-fourth-thread-router-during-withdrawal),
+an unrelated router released 22 witness retries while the peer lacked
+a next hop. Sampling one second before each full-size original reduced
+misses from 37 at the fixed 500 ms retry to 22 with no new misses.
+This remains a simulated two-gateway result.
 
 [Selective cache removal](FAILOVER-PLAN.md#selective-child-locator-refresh-at-retry)
 in Nexus changed all 28 former-child failures to `NoRoute` and recovered

@@ -246,6 +246,7 @@ tools/test-routing.sh
 python3 tests/withdraw_payload_test.py
 python3 tests/withdraw_tx_events_test.py
 python3 tests/withdraw_wait_test.py
+python3 tests/withdraw_four_test.py
 tools/test-return-path.sh
 python3 tests/srp_trace.py
 python3 tests/split_thread.py

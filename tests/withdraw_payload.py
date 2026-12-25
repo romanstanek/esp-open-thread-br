@@ -15,7 +15,7 @@ DELAYS = {"stop-retry-250": 250, "stop-retry-500": 500, **LATE_DELAYS}
 MODES = ("stop-now", *DELAYS)
 SIZES = (0, 1232)
 MIXED_MODES = ("stop-now", "stop-retry-500", "stop-retry-900", "stop-adaptive")
-LOCAL_MODES = ("stop-growth", "stop-snapshot", "stop-witness")
+LOCAL_MODES = ("stop-growth", "stop-snapshot", "stop-witness", "stop-rolling")
 WAIT_MODES = ("stop-wait", "stop-wait-fixed", *LOCAL_MODES)
 EARLY_MODES = ("stop-early", "stop-refresh-early")
 REFRESH_MODES = ("stop-refresh", "stop-refresh-early")
@@ -46,13 +46,14 @@ def prefix(trace, cutoff):
     # A send observes callbacks already processed at the same tick.
     _, _, requests, replies, _ = trace[2]
     blocked = [(rid, ms) for rid, ms in trace[1]["blocked"] if ms <= cutoff]
-    return trace[0], trace[1]["commit"], trace[1]["payload"], blocked, [
+    fourth = tuple(event for event in trace[1].get("four", ()) if event[0] <= cutoff)
+    return trace[0], trace[1]["commit"], trace[1]["payload"], blocked, fourth, [
         (row, p.peer if p.peer <= cutoff else -1,
          (p.arrival, p.via) if 0 < p.arrival <= cutoff else None)
         for row, p in zip(requests[:cutoff//1000 + 1], replies)]
 
 
-def check(log, size, mode, control=None):
+def check(log, size, mode, control=None, *, four=False):
     lines = log.read_text().splitlines()
 
     def require(ok):
@@ -121,6 +122,25 @@ def check(log, size, mode, control=None):
                            rows("manager initial ")[0])
     require(initial)
     survivor = int(initial[1], 16)
+    markers = rows("four_")
+    if four:
+        require(mixed and mode in ("stop-now", "stop-adaptive", "stop-wait", "stop-witness", "stop-rolling"))
+        require(len(markers) == 4 and markers[0] == f"four_join ms={commit*1000}")
+        router = re.fullmatch(r"four_router ms=(\d+) loc=(\d+)", markers[1])
+        require(router)
+        promoted, newcomer = map(int, router.groups())
+        hop = re.fullmatch(rf"four_hop ms=(\d+) loc={newcomer}", markers[2])
+        require(hop and markers[3] == f"four_end loc={newcomer} partition=1 dataset=1")
+        reachable = int(hop[1])
+        require(commit*1000 < promoted <= reachable <= END*1000)
+        require(newcomer < 0xfc00 and not newcomer & 0x3ff and newcomer not in (survivor, mappings[0][1]))
+        stats["four"] = ((commit*1000, None), (promoted, newcomer), (reachable, newcomer))
+    else:
+        require(not markers)
+
+    def valid_hop(value, ms):
+        return value in (mappings[0][1], survivor, 0xfffe) or (four and ms >= reachable and value == newcomer)
+
     snapshots = rows("withdraw_snapshot")
     require(len(snapshots) == int(mode == "stop-snapshot"))
     if snapshots:
@@ -137,8 +157,25 @@ def check(log, size, mode, control=None):
             require(match and int(match[1], 16) < 1 << 63)
             witnesses[i] = line
             reference = int(match[1], 16)
+            if four:
+                require(not (reference & (1 << (newcomer >> 10))))
     else:
         require(not witness_rows)
+    rolling = {}
+    samples = rows("withdraw_rolling")
+    if mode == "stop-rolling":
+        slots = [i for i, request in enumerate(requests)
+                 if not sizes[i] and (i >= commit or "witness=1" in request)]
+        require(len(slots) == len(samples))
+        for i, line in zip(slots, samples):
+            match = re.fullmatch(rf"withdraw_rolling ms={i*1000} before=([0-9a-f]+)", line)
+            require(match and int(match[1], 16) < 1 << 63)
+            mask = int(match[1], 16)
+            if four and mask & (1 << (newcomer >> 10)):
+                require(i*1000 >= reachable)
+            rolling[i] = (line, mask)
+    else:
+        require(not samples)
     schedule = {}
     if delay is not None:
         for i in range(commit, END):
@@ -156,6 +193,10 @@ def check(log, size, mode, control=None):
                     if slot <= i < slot + len(mappings):
                         require(prior == mappings[i-slot][2])
                     require(not (snapshots or witnesses) or before == reference)
+                    if rolling:
+                        require(i-1 in rolling and before == rolling[i-1][1])
+                    if four and now & (1 << (newcomer >> 10)):
+                        require(sent >= reachable)
                     require(snapshot is None or snapshot == (prior, before))
                     snapshot = prior, before
                     observed.setdefault(i, []).append(line)
@@ -169,7 +210,7 @@ def check(log, size, mode, control=None):
                     line = next(polls, "")
                     observed.setdefault(i, []).append(line)
                     poll = re.fullmatch(rf"withdraw_wait id={i+1} ms={sent} peer={mappings[0][1]} hop=(\d+)", line)
-                    require(poll and int(poll[1]) in (mappings[0][1], survivor, 0xfffe))
+                    require(poll and valid_hop(int(poll[1]), sent))
                     if int(poll[1]) != 0xfffe or sent == i*1000 + 750:
                         final_hop[i] = int(poll[1])
                         break
@@ -193,16 +234,21 @@ def check(log, size, mode, control=None):
                 events.extend(snapshots)
             if i in witnesses:
                 events.append(witnesses[i])
+            if i in rolling:
+                events.append(rolling[i][0])
             events.append(request)
             if "admit=1" in request:
                 events.append(f"withdraw_frame id={i+1} bytes={sizes[i]}")
+            if four and i == commit:
+                events.append(markers[0])
             events.extend(observed.get(i, []))
             if i in schedule:
                 if refreshes:
                     events.append(refreshes[retry])
                 events.extend((routes[retry], sends[retry], f"withdraw_frame id={END+retry+1} bytes={sizes[i]}"))
                 retry += 1
-        require(rows("withdraw ", "withdraw_snapshot", "withdraw_witness", "return_probe ", "withdraw_frame", "withdraw_wait", "withdraw_growth", "withdraw_refresh",
+        require(rows("four_join", "withdraw ", "withdraw_snapshot", "withdraw_witness", "withdraw_rolling",
+                     "return_probe ", "withdraw_frame", "withdraw_wait", "withdraw_growth", "withdraw_refresh",
                      "retry_route ", "resend ") == events)
     else:
         require(not rows("withdraw_frame"))
@@ -226,7 +272,7 @@ def check(log, size, mode, control=None):
             require(route and int(route[1]) == mappings[0][0] and int(route[1]) & 0x3ff)
         else:
             route = re.fullmatch(rf"retry_route id={rid} peer=(\d+) survivor=(\d+) link=(-1|0|1) hop=(\d+)", routes[j])
-            require(route and int(route[1]) == mappings[0][1] and int(route[4]) in (int(route[1]), int(route[2]), 0xfffe))
+            require(route and int(route[1]) == mappings[0][1] and valid_hop(int(route[4]), sent))
             if i in final_routes:
                 require(bool(final_routes[i] & (1 << (int(route[1]) >> 10))) == (int(route[4]) != 0xfffe))
             if i in final_hop:

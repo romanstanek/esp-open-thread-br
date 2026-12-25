@@ -118,6 +118,7 @@ python3 tests/withdraw_payload.py "$build"
 python3 tests/withdraw_payload.py "$build" --mixed
 python3 tests/withdraw_tx.py "$build" 100
 python3 tests/withdraw_wait.py "$build" 100
+python3 tests/withdraw_four.py "$build" 100
 python3 tests/withdraw_refresh.py "$build" 100
 python3 tests/withdraw_refresh.py "$build" 100 --early
 python3 tests/manager_second.py "$build"
