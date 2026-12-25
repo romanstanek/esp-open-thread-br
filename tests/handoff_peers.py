@@ -27,7 +27,7 @@ def fixture_build(root, board):
     (build / "config").mkdir(parents=True)
     (build / "CMakeCache.txt").write_text(profile(board))
     elf = build / "open_br_ping.elf"
-    elf.write_bytes(board.encode())
+    elf.write_bytes(board.encode() + b"\0withdrawal_ra=%s cleanup=%s\n\0")
     if board == "p4":
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
                      P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE="460800")

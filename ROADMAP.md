@@ -1248,6 +1248,40 @@ Ethernet wait stopped the trial before the first probe, even with
 consistent final health and status records. Physical power loss and
 return remain open.
 
+### USB console interruption on 25 December
+
+After the failed soak had closed, a new console client opened the
+four matching USB Serial/JTAG ports with DTR and RTS explicitly low.
+Startup output appeared in place of a status response. All four hosts
+reported USB resets and idle routing, with 20–22 seconds of uptime
+at the first health check. The console setup interrupted the lab.
+The precise control-line transition was not measured. No planned
+withdrawal was attempted.
+
+The stored dataset on every board matched the pre-existing lab copy.
+All four retained idle boot preferences. Waveshare resumed as leader,
+and reference S3, MP10 and P4 rejoined as routers on channel 20.
+The four locators were distinct on one partition. MP10 resumed
+automatic routing and P4 used the original shared low-preference
+OMR. Both published medium route and RIO preferences. The two S3
+boards remained independent peers. No firmware or dataset was written.
+
+Two concurrent three-ping streams on `en0` delivered all six
+1,232-byte payloads. The maximum RTTs were 559.706 ms for reference
+S3 and 792.324 ms for Waveshare. MP10 recorded six requests, six
+replies and zero denials. P4's counters stayed flat. The host selected
+MP10 for both peers. After console closure both peers again returned
+three of three full-size probes. This verifies restored MP10 transit.
+It does not establish P4 transit, automatic recovery or failover.
+
+The [offline receipt check](docs/four-board-failover-checklist.md#before-reserving-the-bench)
+now rejects the installed baseline before invoking the console owner.
+Candidate `a261523` passed that check and 48 simulated handoffs with
+four verified restorations. A separate regression changed the primary
+host route back during secondary probing or just before withdrawal.
+Both simulations aborted before stopping a gateway and cleared both
+temporary preferences.
+
 ### Next physical evidence
 
 1. The failed physical soak has closed. Preserve the original records.

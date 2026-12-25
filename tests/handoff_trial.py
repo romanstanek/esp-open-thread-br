@@ -1531,6 +1531,32 @@ class Collector(unittest.TestCase):
             self.assertTrue(lab.commands)
             self.assertFalse(any(cmd.startswith(("ot br ", "lab auto", "lab stop")) for _, cmd in lab.commands))
 
+    def test_offline_receipt_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            Lab("staged", False).builds(root)
+            cmd = [sys.executable, "-B", Path(__file__).resolve().parents[1] / "tools/handoff_trial.py",
+                   "--build-root", root]
+            self.assertIn("offline only", subprocess.check_output(cmd, text=True))
+            (root / build_directory("p4") / "open_br_ping.elf").write_bytes(b"old")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("p4: missing withdrawal receipt support", result.stderr)
+
+    def test_missing_withdrawal_receipt_before_owner_access(self):
+        for board in BOARDS.values():
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                lab = Lab("staged", False)
+                lab.builds(root)
+                image = root / build_directory(board) / "open_br_ping.elf"
+                image.write_bytes(image.read_bytes().replace(b" cleanup=%s", b""))
+                with self.assertRaisesRegex(ValueError, f"{board}: missing withdrawal receipt support"):
+                    run(root / "pass", "staged", alternate=False, exchange=lab.exchange,
+                        preflight=lambda: self.fail("owner accessed"), host=lab, clock=lab, builds=root)
+                self.assertFalse(lab.commands)
+                self.assertFalse((root / "pass").exists())
+
     def test_build_mismatch(self):
         with self.assertRaisesRegex(ValueError, "does not match build"):
             self.collect(fault="mismatch")

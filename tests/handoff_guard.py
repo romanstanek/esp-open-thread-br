@@ -2,6 +2,7 @@
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -23,6 +24,40 @@ def polls():
 
 
 class Guard(unittest.TestCase):
+    def test_primary_route_reverts_before_stop(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("handoff_trial.py")))
+        # Both echo trains succeed through P4. A single lookup selects MP10
+        # again, either while probing the other peer or at the final readback.
+        for second, reason in ((16, "unexpected gateway change"), (22, "unsafe staged withdrawal")):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as tmp:
+                lab = fixture["Lab"]("staged", False)
+                selected = lab.gateway
+                reverted = []
+
+                def gateway(target):
+                    route = selected(target)
+                    if (lab.start is not None and target == "fd22::1" and not reverted
+                            and int(lab.t - lab.start) == second):
+                        self.assertEqual(route, "p")
+                        reverted.append(target)
+                        return "m"
+                    return route
+
+                lab.gateway = gateway
+                root = Path(tmp) / "session"
+                with self.assertRaisesRegex(ValueError, reason):
+                    fixture["run"](root, "staged", alternate=False, exchange=lab.exchange,
+                                   host=lab, clock=lab, builds=lab.builds(root.parent), preflight=lambda: True)
+                self.assertEqual(reverted, ["fd22::1"])
+                self.assertEqual(lab.other_targets, ["fd22::2"])
+                self.assertFalse(any(cmd == "lab stop" for _, cmd in lab.commands))
+                self.assertEqual((root / "withdrawals.txt").read_text(), "")
+                for key in ("routeprf", "rioprf"):
+                    self.assertIn(("m", f"ot br {key} clear"), lab.commands)
+                self.assertFalse(lab.fleet.low)
+                self.assertEqual(lab.fleet.enabled, set("mp"))
+                self.assertEqual(lab.restorations, ["fd22::1", "fd22::2"])
+
     def test_two_peers_across_midnight(self):
         start = 43185
         full = scan(capture(1232, start - 3, [40] * 3), 1232, preflight=True)

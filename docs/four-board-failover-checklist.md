@@ -17,10 +17,28 @@ local evidence or print a plan. Physical steps require an attended bench.
   python3 tools/handoff_rotation.py plan
   ```
 
+- [ ] From the current development checkout, check the retained images
+  **before opening any console**. The check reads local files. It
+  requires the withdrawal receipt format in all four ELFs and checks
+  their digests against the selected report. Omit both flags to check
+  the local baseline. The installed December baseline lacks the receipt.
+  The collector also checks the running ELF identities and still requires
+  a live receipt after each stop.
+
+  ```sh
+  python3 tools/handoff_trial.py --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
+  ```
+
 ## Before any fault
 
 - [ ] Wait for the endurance owner to release all four consoles and confirm
-  no follow-up reservation. Opening USB can reset a host. If changing
+  no follow-up reservation. Opening USB can reset a host. A free port
+  or an exclusive lock does not guarantee a reset-free connection.
+  Reuse an established console owner where available. Avoid forcing
+  DTR and RTS low during open. The [25 December interruption](../ROADMAP.md#usb-console-interruption-on-25-december)
+  affected all four hosts during that setup. If startup output appears
+  or uptime or boot identity changes, abort the trial and check the
+  entire fleet before attempting recovery. If changing
   firmware, complete the [factory comparison](../README.md#compare-factory-applications-before-a-fleet-change)
   and [attended backup](../README.md#collect-current-factory-backups-during-attended-maintenance)
   first. Keep installation and readback evidence for each board.

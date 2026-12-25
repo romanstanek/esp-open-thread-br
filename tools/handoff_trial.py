@@ -1,5 +1,7 @@
 """Four-board handoff collector. Only the exclusive console owner may call run()."""
+import argparse
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 from ipaddress import IPv6Address, IPv6Network
 import json
 import os
@@ -9,12 +11,14 @@ import subprocess
 import time
 
 from endurance import BOOT_FAULT
+from fleet_endurance import build_directory
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import (BOARDS, admit_capable, boot_capable, path_capable, peer_build, qualified_candidate,
                            return_capable, snapshot as peer_snapshot, stable_peers)
 from handoff_wire import check_path_traces, parse_admissions
 from qualify import ROOT
+from qualify_fleet import regular
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
                               restored_probe, review, schedule)
@@ -24,6 +28,17 @@ from planned_handoff import PING, analyze
 
 def private(path):
     return open(path, "x", opener=lambda p, flags: os.open(p, flags, 0o600))
+
+
+def withdrawal_images(builds, btmf):
+    """Bind receipt support to each ELF before any board can be stopped."""
+    images = {}
+    for label, board in BOARDS.items():
+        directory = Path(builds).resolve() / build_directory(board, btmf)
+        image = regular(directory, "open_br_ping.elf").read_bytes()
+        require(b"withdrawal_ra=%s cleanup=%s\n\0" in image, f"{board}: missing withdrawal receipt support")
+        images[label] = sha256(image).hexdigest()
+    return images
 
 
 class MacHost:
@@ -104,6 +119,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     require(mode in MODES and type(alternate) is bool, "invalid rotation")
     require(btmf == (report_sha256 is not None), "select both btmf and a qualification digest")
     candidate = qualified_candidate(builds, report_sha256) if btmf else None
+    images = withdrawal_images(builds, btmf)
     root = Path(directory)
     root.mkdir(mode=0o700)
     require(preflight() is True, "owner preflight failed")
@@ -111,6 +127,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     if candidate:
         require(all(baseline[k].elf == candidate["app_elf_sha256"][board] for k, board in BOARDS.items()),
                 "running board differs from selected fleet")
+    require(all(baseline[k].elf == images[k] for k in BOARDS), "running board does not match build")
     check_pair(exchange, "m", "p", baseline)
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
@@ -686,3 +703,21 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Check withdrawal receipt support offline. No console access.",
+                                     allow_abbrev=False)
+    parser.add_argument("--build-root", type=Path, default=ROOT)
+    parser.add_argument("--report-sha256", help="select a retained Backbone TMF fleet instead of baseline images")
+    args = parser.parse_args()
+    try:
+        candidate = (qualified_candidate(args.build_root, args.report_sha256)
+                     if args.report_sha256 is not None else None)
+        images = withdrawal_images(args.build_root, candidate is not None)
+        if candidate:
+            require(all(images[k] == candidate["app_elf_sha256"][board] for k, board in BOARDS.items()),
+                    "build changed during receipt check")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
+    print("PASS  withdrawal receipt format present in all four local ELFs (offline only)")
