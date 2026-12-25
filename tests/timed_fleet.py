@@ -16,6 +16,7 @@ from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac,
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import field
+from soak_capture import QueueSampler
 from soak_echo import analyze
 from soak_fixtures import mesh
 from soak_report import report
@@ -292,10 +293,12 @@ def replay(root, builds, images):
 
     if all(queues[board] for board in clean_logs):
         def queued(stages, *, late=False, expired=False, lead=0, wrong_seq=False, status="s",
-                   delay_ms=1200):
+                   delay_ms=1200, missing_report=False):
             rebuild(None if late else "reply", "mp10" if expired else None, status=status, late_reply=late)
             for board in clean_logs:
                 path = root / (board + ".log")
+                image = builds / build_directory(board, True) / "open_br_ping.elf"
+                sampler = QueueSampler(board, image.read_bytes())
                 start = START + list(PROFILES).index(board) + 1
                 offset = 9600 if board == "mp10" else 8200
                 # Keep FIFO order when injecting a submit beyond the next
@@ -304,6 +307,10 @@ def replay(root, builds, images):
                 entries, lines = [], []
                 n = 0
                 for line in path.read_text().splitlines():
+                    if line.startswith("app_elf_sha256="):
+                        opening = line
+                    if line.startswith("health uptime_s="):
+                        header = len(lines)
                     if not line.startswith("ot_counters "):
                         lines.append(line)
                         continue
@@ -323,7 +330,22 @@ def replay(root, builds, images):
                         for j, stage in enumerate(stages if target else "eq"):
                             stamp = (tick + j*(delay_ms if target and late else 3)) % (1 << 32)
                             entries.append(f"{seq:04x}{stamp:08x}{stage}")
-                    lines.append(f"echo_queue total={len(entries)} entries={''.join(entries[-32:]) or '-'}")
+                    report_line = f"echo_queue total={len(entries)} entries={''.join(entries[-32:]) or '-'}"
+                    missing = missing_report and board == "mp10" and n == LOSS // 10 + 1
+
+                    def read(command, timeout):
+                        if command == "lab health":
+                            return health
+                        assert command == "lab echoqueue" and timeout > 0
+                        return "" if missing else report_line
+
+                    health = "\n".join(lines[header:])
+                    collected = sampler.poll(opening, read)
+                    if missing:
+                        assert sampler.error and collected == health
+                    else:
+                        assert not sampler.error and collected == health + "\n" + report_line
+                    lines[header:] = [collected]
                     n += 1
                 assert n == 577
                 path.write_text("\n".join(lines) + "\n")
@@ -333,6 +355,12 @@ def replay(root, builds, images):
             assert event["direct_expirations"]["mp10"] == int(expired)
             return event
 
+        try:
+            queued("wq", late=True, missing_report=True)
+        except ValueError as error:
+            assert "echo_queue" in str(error), error
+        else:
+            raise AssertionError("accepted a missing console queue report")
         event = queued("wq", late=True)
         assert event["host_queue"] == dict(stages="wq", submission_ms=1200), event
         assert event["reply_submission"] == "skipped" and event["timing"]["return_excess_ms"] == 1200

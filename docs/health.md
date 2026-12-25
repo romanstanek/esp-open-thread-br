@@ -540,6 +540,41 @@ host fault injection exercised all nine stages, including a failed
 drain notification. These tests do not establish physical timing or
 stack headroom on a board.
 
+#### Collecting queue records on future soaks
+
+Use [QueueSampler](../tools/soak_capture.py) inside the existing serial
+owner on a BTMF run. Construct one sampler per board from its retained
+ELF before starting the clock. Use the same verified fleet for replay.
+The owner still checks board identity, network membership and route
+state around each sample. Keep the serial read bounded and use the
+existing 30-second slots. Do not open a second console.
+
+```python
+from fleet_endurance import build_directory
+from soak_capture import QueueSampler
+
+image = fleet_root / build_directory(board, btmf=True) / "open_br_ping.elf"
+sampler = QueueSampler(board, image.read_bytes())
+
+# In every poll, including the opening and closing polls
+opening = checked_status(board)
+health = sampler.poll(opening, lambda command, delay: get(board, command, delay))
+closing = checked_status(board)
+if sampler.error:
+    record_diagnostic_error(board, index, sampler.error)
+```
+
+Here `checked_status`, `get` and `record_diagnostic_error` are callbacks
+provided by the collector. Save opening, health and closing in order.
+Keep diagnostic errors outside the qualification timeline. The sampler
+checks the opening ELF hash before reading health. Only MP10 and P4
+images with both command and response markers get one additional
+`lab echoqueue` request with a 200 ms read delay. A malformed or missing
+reply leaves health unchanged. Flag that board's queue series as
+incomplete for the run. Never retry it against a later poll. A health
+read exception still propagates. The separate handoff and power
+procedures keep their existing six-section health format.
+
 #### Correlating queue snapshots with a mesh timeout offline
 
 Keep the original soak directory and console transcripts immutable.

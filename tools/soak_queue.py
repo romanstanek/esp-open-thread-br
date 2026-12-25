@@ -3,6 +3,10 @@
 from echo_queue import DEPTH, UINT32_MAX, decode
 
 
+def queue_capable(image):
+    return b"\0echoqueue\0" in image and b"\0echo_queue total=%lu entries=%s\n\0" in image
+
+
 def _snapshot(line):
     # The standalone decoder checks the full line, ring size and stage alphabet.
     # Its grouped summary cannot preserve interleaving or repeated sequences.
@@ -38,7 +42,7 @@ def queue_intervals(lines, rows, image, max_gap):
             reports.append((i, line))
     if not reports:
         return None
-    if b"\0echoqueue\0" not in image or b"\0echo_queue total=%lu entries=%s\n\0" not in image:
+    if not queue_capable(image):
         raise ValueError("echo_queue reports disagree with image")
     if (len(rows) != len(counters) or any("unavailable" in row for row in rows)
             or [i for i, _ in reports] != [i + 1 for i in counters]):

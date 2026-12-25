@@ -60,6 +60,7 @@ python3 tests/soak_boot.py
 python3 tests/echo_outcomes.py
 python3 tests/soak_echo.py
 python3 tests/soak_queue.py
+python3 tests/soak_capture.py
 python3 tests/timed_fleet.py
 python3 tests/soak_clocks.py
 python3 tests/clock_limits.py
