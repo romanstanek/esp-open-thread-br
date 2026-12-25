@@ -106,6 +106,7 @@ def fresh(root):
 
 def qualify(idf):
     from endurance import ECHO_TIMES, HISTORY, echo_marker
+    from soak_usb import UsbSampler
 
     initial = environment(idf)
     fresh(ROOT)
@@ -142,6 +143,8 @@ def qualify(idf):
                     f"{board}: missing host echo queue diagnostic in {name}")
             require(fragment_capable(image),
                     f"{board}: missing fragment timeout diagnostic in {name}")
+            if board == "p4":
+                require(UsbSampler(board, image).enabled, f"p4: missing USB write timing in {name}")
             require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
             require(all(marker in image for marker in PATH_MARKERS), f"{board}: missing path trace in {name}")
             require(RETURN_MARKER in image, f"{board}: missing return trace in {name}")

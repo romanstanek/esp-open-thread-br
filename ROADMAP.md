@@ -410,6 +410,13 @@ They took 1,008, 1,005 and 1,009 ms. The intervening P4 probes took
 [Swapping payloads in 3,600 Nexus runs](docs/health.md#payload-order-crossover-in-nexus)
 delayed the first mesh probe under overlap. The second probe never
 exceeded 19 ms, leaving the physical delays unexplained.
+[Matched collector windows](docs/health.md#did-the-collector-slow-down-with-the-p4)
+showed no corresponding increase in elapsed time. In
+[paired Nexus tests](docs/health.md#replies-credited-after-the-ping-timeout),
+deferring the sender alarm let replies count after one second.
+The new [P4 USB timing command](docs/health.md#p4-usb-write-timing)
+can reveal slow successful writes on future builds. The installed
+image has no such measurements.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.

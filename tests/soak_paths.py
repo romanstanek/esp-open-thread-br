@@ -118,6 +118,34 @@ class Paths(unittest.TestCase):
             bounds = summarize(traces, 2)["split_pairs_total"]
             self.assertEqual(set(range(bounds["min"], bounds["max"] + 1, 2)), splits)
 
+    def test_usb_timing_replay(self):
+        from soak_usb import FORMAT
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, digest = smoke(root)
+            image = b"\0timing\0" + FORMAT
+            (root / build_directory("p4") / "open_br_ping.elf").write_bytes(image)
+            path = root / "p4.log"
+            boot = "abcddcba00000001"
+            text = path.read_text().replace(digest, hashlib.sha256(image).hexdigest())
+            text = text.replace("partition=17\n", f"partition=17\np4_boot_id={boot}\n")
+            text = text.replace("alloc_blocks=20", "alloc_blocks=20 usb_ready=1 usb_fault=0 usb_halted=0"
+                                " usb_disconnects=0 usb_errors=0 usb_overflows=0 usb_tx_failures=0"
+                                " usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
+            for i, peak in enumerate((200, 999000, 999000)):
+                marker = f"sample_s={i*30}\n"
+                text = text.replace(marker, marker + f"usb_timing boot={boot} tx_max_us={peak}"
+                                    f" tx_failures=0 tx_bytes={100*i}\n")
+            path.write_text(text)
+            cmd = [sys.executable, "-B", TOOLS / "soak_usb.py", "smoke", root, "--build-root", root]
+            output = subprocess.check_output(cmd, text=True)
+            self.assertNotIn(boot, output)
+            result = json.loads(output)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["increases"], [dict(sample=1, tx_max_us=999000)])
+            path.write_text(text.replace("tx_failures=0 tx_bytes=100", "tx_failures=1 tx_bytes=100"))
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

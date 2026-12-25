@@ -1319,6 +1319,43 @@ one run fails replay. In separate cold-start and reconnect trials,
 are present. Check the console stack watermark again on the next
 sample because task sampling precedes the USB statistics call.
 
+### P4 USB write timing
+
+On a supporting P4 image, `lab usb timing` reads the driver's
+boot-lifetime maximum blocking CDC transmit duration in microseconds,
+failed write count and successful byte count. Both successful and
+failed calls contribute to the maximum. The 32-bit byte count can
+wrap. A new peak bounds a write to a poll interval. A flat peak can
+hide shorter stalls. It does not time radio delivery.
+
+The existing console owner can create `UsbSampler("p4", image)` from
+`tools/soak_usb.py` using the retained ELF bytes. Call
+`collect(opening, read)` with the opening status and the same bounded
+console reader after health and any queue and fragment reports. Append
+the returned line with a newline immediately after those records before
+closing status. Unsupported images return `None` without sending a
+command. Preserve failed reads as missing evidence. The wired and
+Thread probes continue to use their existing deadlines.
+
+```sh
+python3 tools/soak_usb.py soak private/soak --btmf --progress
+```
+
+Replay checks the mixed capture first, then checks both P4 status
+records per sample, boot continuity, ELF identity, timing placement,
+failure count agreement with health and nondecreasing peaks. It lists
+zero-based samples with a higher maximum than the preceding poll.
+The first value is the baseline. If a fault occurs between health
+and the timing read, counter disagreement invalidates the comparison.
+The result is diagnostic only.
+
+In the host test with the cached CDC driver, a successful 999 ms
+write raised the maximum to 999,000 µs with zero failures. Reopening
+the transport retained that maximum. A separate 1,000 ms reset-write
+timeout raised the failure count to one and parked the transport.
+Both times were injected with the mock clock. The 23 December soak
+images do not provide this command.
+
 ### Spinel faults and restoration
 
 The firmware copies four 32-bit counters from the host's RadioSpinel
@@ -2903,7 +2940,50 @@ the smaller RTT of 37 ms exceeded all 47 control minima. One control
 difference reached at least 10 ms. Neither RTT measures one-way
 delay. Payload order and the one-minute cadence coincide here, so
 this observation cannot separate a traffic effect from a periodic
-delay. The following simulation tests that distinction under controlled load.
+delay. The [payload crossover](#payload-order-crossover-in-nexus) tests that distinction under controlled load.
+
+#### Did the collector slow down with the P4?
+
+```sh
+python3 tools/soak_blocks.py soak private/soak --fixed-waits --rounds 5660
+```
+
+Use this only with two fixed 1.3 s command waits per round. The tool
+subtracts 2.6 s from the time between the final wired receipt and
+round completion. The RTTs occur inside those waits. It finds four
+timeouts or replies of at least one second from one initiator every
+other round, with three intervening subsecond replies. Control blocks
+start within two hours at the same poll phase and payload order and
+have 42 subsecond replies each. An incomplete Waveshare pair can add
+a host wait after the final receipt, so the tool withholds that
+round's timing rank and the block's aggregate timing ranks.
+
+Through round 5659 on 23 December, only rounds 2762–2768 matched.
+The four affected rounds averaged 2.520 ms less residual time than
+the intervening rounds. The median contrast across 47 controls was
+−1.284 ms. The largest affected residual was 241.104 ms, below the
+control median of 241.176 ms. All 14 wired pair peaks stayed within
+their respective control 95th percentiles. A delay within the fixed
+wait remains possible.
+
+#### Replies credited after the ping timeout
+
+The pinned OpenThread ping sender timestamps the request before
+sending and starts its timeout after sending. A matching reply can
+count while the timer is still scheduled. The timer handler and
+reply handler can therefore give different outcomes at the same
+observed arrival time.
+
+Run `python3 tests/echo_alarm.py build-ot-radio --seeds 100` or use
+`build-ot-return`. Both builds ran with TREL disabled for this test.
+The simulated responder submits a buffered lwIP reply at +1,005 ms.
+At +999 ms the intervention reschedules the sender's shared platform
+millisecond alarm for +1,100 ms. The comparison leaves it alone.
+In each build all 100 pairs delivered replies to the ICMP observer
+at +1,005 to +1,007 ms. Arrival times matched in 99 pairs. Only the
+deferred runs credited the replies. The next ordinary ping succeeded
+in both cases. This exercises all timers sharing the sender alarm
+and does not identify a physical cause or measure actual alarm lag.
 
 #### Payload order crossover in Nexus
 

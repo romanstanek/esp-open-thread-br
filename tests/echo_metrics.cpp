@@ -281,10 +281,12 @@ extern "C" int host_echo_lwip(const uint8_t *request, uint8_t *reply, bool rejec
 
 // Mirror esp_openthread_netif_glue_init's filtering and echo mode. The
 // callback hands the packet to either a stub or lwIP.
-enum class HostMode { Stub, Lwip, Missed, Full, Pending, Coalesced };
+enum class HostMode { Stub, Lwip, Missed, Full, Pending, Coalesced, AlarmNormal, AlarmHeld };
 static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, const lab_echo_metrics &right,
                      HostMode scenario)
 {
+    const bool held = scenario == HostMode::AlarmHeld;
+    const bool alarm = held || scenario == HostMode::AlarmNormal;
     const bool lwip = scenario != HostMode::Stub;
     const bool pressure = scenario == HostMode::Full || scenario == HostMode::Pending || scenario == HostMode::Coalesced;
     const bool queue = pressure || scenario == HostMode::Missed;
@@ -385,7 +387,16 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
                 auto *reply = otIp6NewMessage(ot, &settings);
                 VerifyOrQuit(reply);
                 SuccessOrQuit(otMessageAppend(reply, output, sizeof(output)));
-                if (mode == Delayed) {
+                if (mode == Delayed && alarm) {
+                    // Defer only the sender's platform millisecond alarm.
+                    // Submit the same lwIP output at +1005 ms in both runs.
+                    sim.AdvanceTime(749);
+                    VerifyOrQuit(!result.completed && !result.callbacks && left.replies == replies);
+                    if (held) otPlatAlarmMilliStartAt(&a.GetInstance(), start, 1100);
+                    sim.AdvanceTime(6);
+                    VerifyOrQuit(result.completed == unsigned(!held) && !result.callbacks &&
+                                 otPlatAlarmMilliGetNow() - start == 1005);
+                } else if (mode == Delayed) {
                     // Hold an accepted message past the one-second CLI wait.
                     sim.AdvanceTime(950);
                     VerifyOrQuit(result.completed == 1 && !result.received && !result.callbacks &&
@@ -399,9 +410,9 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
                 SuccessOrQuit(otIp6Send(ot, reply));
             }
         }
-        sim.AdvanceTime(mode == Delayed ? 100 : 1050);
+        sim.AdvanceTime(mode == Delayed ? (alarm ? 295 : 100) : 1050);
         const unsigned observed = mode != Silent && mode != Rejected && mode != MissWake;
-        const unsigned success = observed && mode != Delayed;
+        const unsigned success = observed && (mode != Delayed || held);
         VerifyOrQuit(handling.count == handled + 1 && handling.instance == ot && handling.seq == seq &&
                      handling.outcome == (mode == Locator ? 'q' : 's'));
         VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success &&
@@ -422,7 +433,11 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
         }
         if (observed) VerifyOrQuit(left.history.reply[slot] == seq);
         const uint32_t elapsed = observed ? left.history.reply_ms[slot] - start : 0;
-        if (mode == Delayed) VerifyOrQuit(elapsed >= 1200 && elapsed <= 1300);
+        if (mode == Delayed && alarm) {
+            VerifyOrQuit(elapsed >= 1005 && elapsed < 1100 && (!held || result.rtt == elapsed));
+            printf("alarm held=%u seq=%u request=%u reply=%u received=%u\n", unsigned(held), unsigned(seq),
+                   unsigned(right.history.req_ms[requests % LAB_ECHO_DEPTH] - start), unsigned(elapsed), result.received);
+        } else if (mode == Delayed) VerifyOrQuit(elapsed >= 1200 && elapsed <= 1300);
         if (queue) {
             VerifyOrQuit(echo_queue_depth() == unsigned(mode == MissWake) && !echo_queue_wakes());
             if (success) VerifyOrQuit(result.rtt == elapsed && elapsed < 1000);
@@ -489,6 +504,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--full-queue")) scenario = HostMode::Full;
     if (argc == 2 && !strcmp(argv[1], "--pending-queue")) scenario = HostMode::Pending;
     if (argc == 2 && !strcmp(argv[1], "--coalesced-queue")) scenario = HostMode::Coalesced;
+    if (argc == 2 && !strcmp(argv[1], "--alarm-normal")) scenario = HostMode::AlarmNormal;
+    if (argc == 2 && !strcmp(argv[1], "--alarm-held")) scenario = HostMode::AlarmHeld;
     bool hostEcho = scenario != HostMode::Stub || (argc == 2 && !strcmp(argv[1], "--host-echo"));
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
@@ -530,7 +547,7 @@ int main(int argc, char **argv)
     SuccessOrQuit(lab_echo_register(&a.GetInstance(), &left));
     SuccessOrQuit(lab_echo_register(&b.GetInstance(), &right));
 #if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
-    if (loss || deadline) {
+    if (loss || deadline || scenario == HostMode::AlarmNormal || scenario == HostMode::AlarmHeld) {
         otTrelSetEnabled(&a.GetInstance(), false);
         otTrelSetEnabled(&b.GetInstance(), false);
     }

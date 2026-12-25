@@ -19,3 +19,14 @@ static inline void lab_usb_status(void)
            s.recovery_episodes, s.restart_due_uptime_ms);
 #endif
 }
+
+// Separate from the fixed lab usb transcript used for recovery evidence.
+// The driver records elapsed time for both successful and failed writes.
+static inline void lab_usb_timing(uint64_t boot_id)
+{
+    usb_rcp_stats_t s;
+    usb_rcp_get_stats(&s);
+    printf("usb_timing boot=%016" PRIx64 " tx_max_us=%" PRIu32
+           " tx_failures=%" PRIu32 " tx_bytes=%" PRIu32 "\n",
+           boot_id, s.tx_max_us, s.tx_failures, s.tx_bytes);
+}

@@ -34,10 +34,12 @@ c++ -std=c++17 -Wall -Wextra -Werror "${flags[@]}" -include tests/p4_dispatch/st
     "$idf/src/spinel/esp_radio_spinel_custom.cpp" "$ot/src/lib/hdlc/hdlc.cpp" \
     "$ot/src/lib/spinel/"{spinel_driver,logger}.cpp "$tmp/spinel.o" "$tmp/exit.o" \
     main/usb_notice.cpp tests/p4_dispatch.cpp "$tmp/fixture.o" -o "$tmp/dispatch"
-"$tmp/dispatch"
+"$tmp/dispatch" | tee "$tmp/success"
+grep -Eq '^usb_timing boot=00000000000000cd tx_max_us=999000 tx_failures=0 tx_bytes=[1-9][0-9]*$' "$tmp/success"
 "$tmp/dispatch" notice
 "$tmp/dispatch" fresh
-"$tmp/dispatch" tx-failure
+"$tmp/dispatch" tx-failure | tee "$tmp/failure"
+grep -Fxq 'usb_timing boot=00000000000000ab tx_max_us=1000000 tx_failures=1 tx_bytes=0' "$tmp/failure"
 for phase in tx rx; do
     status=0
     output=$("$tmp/dispatch" "startup-$phase-control" 2>&1) || status=$?

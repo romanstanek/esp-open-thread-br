@@ -130,7 +130,7 @@ static void usb_watch(void *arg)
     }
 }
 #endif
-#define USB_HELP " | usb"
+#define USB_HELP " | usb [timing]"
 #else
 #define USB_HELP ""
 _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
@@ -304,6 +304,10 @@ static int lab_command(int argc, char **argv)
     }
 #endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (argc == 3 && !strcmp(argv[1], "usb") && !strcmp(argv[2], "timing")) {
+        lab_usb_timing(usb_boot_id);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "usb")) {
         lab_usb_status();
 #ifdef LAB_USB_RECOVERY
