@@ -307,6 +307,13 @@ when delivery was delayed. In the first 460 physical intervals,
 three successful intervals matched both counts from interval 276.
 The installed images cannot distinguish these outcomes.
 
+[Tracing reply submission](docs/health.md#did-openthread-submit-the-reply)
+showed that all 200 injected reply allocation failures reproduced
+the disabled responder's callback sequences, times and IP counts.
+The soak replay now separates missing callbacks from retry exhaustion.
+Physical attribution still requires evidence of reply creation and
+submission on the receiving gateway.
+
 In [simulated power cuts with a second radio fault](FAILOVER-PLAN.md#retrying-incomplete-peer-checks-after-power-loss),
 repeating the full-size peer checks earlier in each decision window
 increased two-peer recovery within 12 seconds from 1/200 to 177/200.

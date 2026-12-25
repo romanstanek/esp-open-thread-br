@@ -5,7 +5,7 @@
     const unsigned fault = atoi(getenv("FAULT"));
     const unsigned offset = atoi(getenv("OFFSET"));
     const unsigned extra = atoi(getenv("EXTRA"));
-    VerifyOrQuit(fault <= 5 && (offset == 0 || offset == 70));
+    VerifyOrQuit(fault <= 6 && (offset == 0 || offset == 70));
     const bool silent = fault == 5; // Disable only automatic echo responses on B.
     const bool reply = fault == 2 || fault == 4;
     Node *nodes[] = {&a, &b, &x, &y};
@@ -35,10 +35,16 @@
         forward.Start(b, a);
         sim.AdvanceTime(1300 + extra);
         forward.Check();
-        if (round == 2 && fault && !silent)
+        if (round == 2 && fault && fault <= 4)
         {
             fade.start = Now() + offset;
             sim.SetRadioImpairmentHook(NexusFade::Apply, &fade);
+        }
+        if (round == 2)
+        {
+            intervalReply.receiver = &b.GetInstance();
+            intervalReply.sequence = a.Get<Ip6::Icmp>().GetEchoSequence();
+            intervalReply.inject = fault == 6;
         }
         reverse.Start(a, b);
         if (round == 2 && silent)
@@ -65,6 +71,15 @@
                      x.Get<Mle::Mle>().IsRouter() && y.Get<Mle::Mle>().IsRouter());
     }
     VerifyOrQuit(wired == 40 && aCounts.requests == 10 && bCounts.replies == 10);
+    VerifyOrQuit(bCounts.requests <= LAB_ECHO_DEPTH && aCounts.replies <= LAB_ECHO_DEPTH);
+    printf("history %u", unsigned(intervalReply.sequence));
+    for (unsigned i = 0; i < bCounts.requests; ++i)
+        printf(" req=%u,%u", unsigned(bCounts.history.req[i]), bCounts.history.req_ms[i]);
+    for (unsigned i = 0; i < aCounts.replies; ++i)
+        printf(" reply=%u,%u", unsigned(aCounts.history.reply[i]), aCounts.history.reply_ms[i]);
+    printf("\n");
+    printf("submission %u %u %u %u %u %u\n", intervalReply.entered, intervalReply.allocations,
+           intervalReply.failures, intervalReply.submitted, intervalReply.accepted, intervalReply.denied);
     printf("interval %u %u %u %u %u %u\n", fade.hits, received, bCounts.requests, aCounts.replies,
            NexusFade::Expired(a) - expA, NexusFade::Expired(b) - expB);
     for (unsigned i = 0; i < 4; ++i)

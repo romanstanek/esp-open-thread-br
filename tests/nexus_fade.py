@@ -1,6 +1,7 @@
 """Isolated timed-radio experiment. Run with build-ot-radio [--sweep] after test-return-path."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,61 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
+
+
+def instrument(build, temp, commands, suffix, digest, changes):
+    cmd, = [shlex.split(c) for c in commands if c.endswith(suffix) and " -c " in c]
+    source = build / cmd[-1]
+    data = source.read_bytes()
+    if sha256(data).hexdigest() != digest:
+        raise ValueError(f"unexpected OpenThread source {suffix}")
+    code = data.decode().replace('#include "instance/instance.hpp"',
+                                 '#include "instance/instance.hpp"\n#include "nexus_reply.hpp"')
+    for old, new in changes:
+        if code.count(old) != 1:
+            raise ValueError(f"unexpected layout in {suffix}")
+        code = code.replace(old, new)
+    copy = temp / source.name
+    copy.write_text(code)
+    obj = copy.with_suffix(".o")
+    subprocess.run(cmd[:cmd.index("-MD")] + ["-I" + str(source.parent), "-I" + str(HERE),
+                                            "-c", copy, "-o", obj], cwd=build, check=True)
+    return obj
+
+
+def instrument_reply(build, temp, commands):
+    """Observe IPv6 submission. Fail only the targeted receiver's reply buffer allocation."""
+    changes = (
+        ("    OT_UNUSED_VARIABLE(aRequestHeader);",
+         """    Error allocation;
+    const bool watched = intervalReply.Match(&GetInstance(), aRequestHeader.GetSequence());
+    if (watched) ++intervalReply.entered;"""),
+        ("    if (Get<Ip6>().NewMessage(replyMessage) != kErrorNone)\n    {",
+         """    if (watched)
+    {
+        ++intervalReply.allocations;
+        intervalReply.allocating = true;
+    }
+    allocation = Get<Ip6>().NewMessage(replyMessage);
+    if (watched) intervalReply.allocating = false;
+    if (allocation != kErrorNone)
+    {
+        if (watched) ++intervalReply.failures;"""),
+        ("    SuccessOrExit(error = Get<Ip6>().SendDatagram(replyMessage.PassOwnership(), replyMessageInfo, kProtoIcmp6));",
+         """    error = Get<Ip6>().SendDatagram(replyMessage.PassOwnership(), replyMessageInfo, kProtoIcmp6);
+    if (watched)
+    {
+        ++intervalReply.submitted;
+        if (error == kErrorNone) ++intervalReply.accepted;
+    }
+    SuccessOrExit(error);"""))
+    icmp = instrument(build, temp, commands, "/core/net/icmp6.cpp",
+                      "f90c0510fe187df6db236d2469f0e455c8655611bbed1bd5aef2580fd8bbd401", changes)
+    alloc = "static_cast<Buffer *>(Heap::CAlloc(1, sizeof(Buffer)))"
+    pool = instrument(build, temp, commands, "/core/common/message.cpp",
+                      "b6c70c86e3c4d48b77bbebefcb607a3766a7c0987f2bd0a8adefecdf321323f1",
+                      [(alloc, f"(intervalReply.Deny(&GetInstance()) ? nullptr : {alloc})")])
+    return icmp, pool
 
 
 def compile_trial(build, temp, *, interval=False):
@@ -36,6 +92,9 @@ def compile_trial(build, temp, *, interval=False):
          "aCounts.replies == 2 && bCounts.requests == 2 && wired == 8", 1),
     )
     if interval:
+        pos = link.index(temp / "trial.o")
+        link[pos:pos] = instrument_reply(build, temp, commands)
+        code = '#include "nexus_reply.hpp"\n' + code
         marker = "    for (unsigned round = 0; round < 10; ++round)"
         patches = (patches[0], (marker, '#include "nexus_interval.inc"\n' + marker, 1))
     for old, new, count in patches:

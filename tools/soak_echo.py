@@ -153,12 +153,8 @@ def mac_context(mac, boot, index, samples):
     return dict(current=window(index), following=window(index + 1))
 
 
-def retry_evidence(loss, boot, sender, receiver, incoming, outgoing):
-    """Compare interval-wide retry exhaustion with an isolated callback gap."""
-    retries = {}
-    for board in (sender, receiver):
-        delta = loss["interval_mac"][board]
-        retries[board] = delta["mac_direct_exp"] if boot[board] and delta is not None else None
+def gap_candidate(loss, sender, receiver, incoming, outgoing):
+    """Locate one missing callback stream before checking its sequence history."""
     streams = loss["interval_mesh"]
     forward = streams[f"{sender}_to_{receiver}"]
     reverse = streams[f"{receiver}_to_{sender}"]
@@ -168,13 +164,24 @@ def retry_evidence(loss, boot, sender, receiver, incoming, outgoing):
     if (outgoing != "not_observed" or forward["cli_received"] != count - 1
             or forward["replies_observed"] != count - 1
             or any(v != count for v in reverse.values())):
-        return retries, None
-    for pattern, request, expired, requests in (
-            ("request", "not_observed", sender, count - 1),
-            ("reply", "current", receiver, count)):
-        if (incoming == request and forward["requests_observed"] == requests
-                and all(v == int(board == expired) for board, v in retries.items())):
-            return retries, pattern
+        return None
+    if incoming == "not_observed" and forward["requests_observed"] == count - 1:
+        return "request"
+    if incoming == "current" and forward["requests_observed"] == count:
+        return "reply"
+    return None
+
+
+def retry_evidence(loss, boot, sender, receiver, gap):
+    """Compare interval-wide retry exhaustion with an isolated callback gap."""
+    retries = {}
+    for board in (sender, receiver):
+        delta = loss["interval_mac"][board]
+        retries[board] = delta["mac_direct_exp"] if boot[board] and delta is not None else None
+    if gap is not None:
+        expired = sender if gap == "request" else receiver
+        if all(v == int(board == expired) for board, v in retries.items()):
+            return retries, gap
     return retries, None
 
 
@@ -273,15 +280,19 @@ def analyze(directory, root, mode, *, btmf=False):
                 and anchors_in_rounds(rows[receiver], "req_seq", seq, i, interval // 30)
                 and anchors_in_rounds(rows[sender], "reply_seq", seq, i, interval // 30)):
             timing = relative_delay(request, reply, seq, interval + 30)
-        retries, pattern = retry_evidence(loss, boot, sender, receiver, incoming, outgoing)
-        if pattern and not matching_sequences(rows[receiver][index+1]["echo_history"]["req_seq"],
-                                              rows[sender][index+1]["echo_history"]["reply_seq"],
-                                              seq, position, count, pattern):
-            pattern = None
+        gap = gap_candidate(loss, sender, receiver, incoming, outgoing)
+        if gap and not matching_sequences(rows[receiver][index+1]["echo_history"]["req_seq"],
+                                          rows[sender][index+1]["echo_history"]["reply_seq"],
+                                          seq, position, count, gap):
+            gap = None
+        retries, pattern = retry_evidence(loss, boot, sender, receiver, gap)
+        # These are interval totals. No expirations does not rule out retries.
+        no_expirations = None if None in retries.values() else not any(retries.values())
         changes = {board: peer_events(rows[board], index, routers[peer], interval + 30) if boot[board] else None
                    for board, peer in ((sender, receiver), (receiver, sender))}
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            peer_router_events=changes,
+                           callback_gap=gap, no_direct_expirations=no_expirations,
                            direct_expirations=retries, retry_pattern=pattern,
                            mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))

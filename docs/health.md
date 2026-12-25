@@ -415,6 +415,19 @@ does not contribute to `retry_pattern`. In a synthetic replay, one
 expiration, three unknown-neighbor errors and two security errors on
 P4 in that interval left the original timeout unclassified.
 
+`callback_gap` checks for a missing request or reply independently of
+the MAC counters. It requires the same stream totals and sequence
+checks as `retry_pattern`. A missing request also implies no observed
+reply. A missing reply requires a request in the current interval.
+`no_direct_expirations` is true for two verified zero deltas, false
+if both are available and at least one is positive, and null if either
+is unavailable. Successful retries can occur without any expiration.
+
+A synthetic 48-hour replay against retained fleet `a4313ea` identified
+a missing reply with zero expirations. Changing one adjacent request
+sequence without changing totals removed the classification. Both
+historical hardware timeouts returned null for both fields.
+
 `retry_pattern` requires one timeout across both directions, matching
 stream totals and the expected ordered sequences in the affected
 stream, including across 16-bit wrap. The next poll must be complete.
@@ -897,8 +910,8 @@ aggregate counters cannot identify the packet or prove late delivery.
 
 #### Suppressing one mesh reply
 
-The same `nexus_interval.py --sweep` experiment now adds 400
-intervals for a total of 2,200. In the additional trials, disable
+The responder comparison adds 400 intervals to the original 1,800
+in `tests/nexus_interval.py`. In the additional trials, disable
 only B's automatic ICMPv6 echo responder for 300 ms at the second
 mesh dispatch in round index two or 70 ms later. The receiver's
 registered request callback stays active. Restore and verify its
@@ -926,6 +939,41 @@ matches less specific. These are controlled alternatives to compare
 with [physical endpoint totals](#compare-ip-activity-across-complete-poll-intervals).
 They do not establish why a physical reply was missing. The next
 instrumented soak needs the request and reply callback histories.
+
+#### Did OpenThread submit the reply?
+
+Run `python3 -B tests/nexus_interval.py build-ot-radio --sweep`.
+The interval fixture compiles temporary copies of the pinned OpenThread
+ICMP and message pool sources, checking both source digests. It follows
+the second mesh request in round index two by receiver instance and
+ICMP sequence. It counts handler entry, allocation attempt and failure,
+then submission to IPv6 and its return status. Submission success
+means local queue acceptance. A later radio failure is still possible.
+
+For 200 additional trials the simulator returns null at the heap
+allocation site only during B's attempt to create this echo reply.
+OpenThread runs its normal buffer reclamation and failure handling.
+This is an injected allocation failure. It does not measure memory
+pressure or change any installed image.
+
+| Fault at dispatch | B entered echo handler | B tried allocation | IPv6 accepted reply | A observed reply callback |
+| --- | --- | --- | --- | --- |
+| Dropped request | No | No | No | No |
+| Automatic responder disabled | Yes | No | No | No |
+| Allocation failure | Yes | Yes | No | No |
+| Dropped reply | Yes | Yes | Yes | No |
+| Delayed request or reply | Yes | Yes | Yes | Yes |
+
+In all 200 matched comparisons with the responder disabled, the
+allocation failure had identical request and reply callback sequences,
+millisecond timestamps and eight IP success deltas. Both had zero
+IP errors and zero direct retry expirations. The dispatcher still
+reported the received request in each case. With a radio drop of the
+reply, the same callback gap occurred alongside a direct expiration
+and a TX error on B. All 2,400 intervals retained 40 wired replies
+and ten first-leg replies each. A physical distinction between a
+skipped reply and a failed allocation needs evidence inside the
+responder. Neither physical soak captured it.
 
 ### P4 USB transport during endurance
 

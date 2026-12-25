@@ -4,11 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from nexus_fade import compile_trial
 
-FAULTS = ("clean", "drop-request", "drop-reply", "delay-request", "delay-reply", "silent-responder")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from soak_echo import matching_sequences
+
+FAULTS = ("clean", "drop-request", "drop-reply", "delay-request", "delay-reply", "silent-responder", "allocation-failure")
 
 
 def trial(temp, seed, extra, offset, fault):
@@ -23,10 +27,33 @@ def trial(temp, seed, extra, offset, fault):
     hits, *observed = map(int, rows[0][1:])
     active = fault if not offset else 0
     # CLI replies, request and reply callbacks, direct retry expiries on A and B.
-    expected = [10 - bool(active), 10 - (active == 1), 10 - (active in (1, 2, 5)),
+    expected = [10 - bool(active), 10 - (active == 1), 10 - (active in (1, 2, 5, 6)),
                 int(active == 1), int(active == 2)]
     if bool(hits) != (active in (1, 2, 3, 4)) or observed != expected:
         raise ValueError(f"{label} {hits=} {observed=} {expected=}")
+    submission, = [line for line in run.stdout.splitlines() if line.startswith("submission ")]
+    *stages, denied = map(int, submission.split()[1:])
+    submit = int(active not in (1, 5, 6))
+    # ICMP dispatch, attempted allocation, allocation failure, IPv6 submission, acceptance.
+    expected_stages = [int(active != 1), int(active not in (1, 5)), int(active == 6), submit, submit]
+    if stages != expected_stages or bool(denied) != (active == 6):
+        raise ValueError(f"{label} unexpected reply stages {submission}")
+    history, = [line for line in run.stdout.splitlines() if line.startswith("history ")]
+    _, seq, *entries = history.split()
+    requests, replies = [], []
+    for entry in entries:
+        key, pair = entry.split("=")
+        {"req": requests, "reply": replies}[key].append(int(pair.split(",")[0]))
+    if [len(requests), len(replies)] != observed[1:3]:
+        raise ValueError(f"{label} incomplete callback rings")
+    if active in (1, 2, 5, 6):
+        gap = "request" if active == 1 else "reply"
+        if not matching_sequences(requests, replies, int(seq), 2, 10, gap):
+            raise ValueError(f"{label} mismatched callback gap")
+    else:
+        expected_seq = [(int(seq) - 2 + i) % 65536 for i in range(10)]
+        if requests != expected_seq or replies != expected_seq:
+            raise ValueError(f"{label} missing or reordered callbacks")
     success = []
     for index, row in enumerate(rows[1:]):
         if row[:2] != ["delta", str(index)]:
@@ -35,7 +62,7 @@ def trial(temp, seed, extra, offset, fault):
         if tx_err != int(active in (1, 2) and index == active - 1) or rx_err or not min(tx, rx):
             raise ValueError(f"{label} unexpected IP counters {row}")
         success.extend((tx, rx))
-    return tuple(success)
+    return tuple(success), history
 
 
 def main():
@@ -47,16 +74,27 @@ def main():
     with TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=3) as pool:
         temp = Path(directory)
         compile_trial(args.build.resolve(), temp, interval=True)
+        count = 0
         for extra in (0, 231):
             def batch(offset, fault):
+                nonlocal count
+                count += len(seeds)
                 return list(pool.map(lambda seed: trial(temp, seed, extra, offset, fault), seeds))
 
-            baseline = batch(0, 0)
+            baseline, _ = zip(*batch(0, 0))
             clean = set(baseline)
             clean_pairs = {(row[2], row[1]) for row in baseline}
             for offset in (0, 70):
                 for fault, name in enumerate(FAULTS[1:], 1):
-                    results = batch(offset, fault)
+                    if offset and name == "allocation-failure":
+                        continue  # Synchronous allocation has no later window.
+                    results, histories = zip(*batch(offset, fault))
+                    if name == "silent-responder" and not offset:
+                        silent = results, histories
+                    if name == "allocation-failure":
+                        print(f"gap={1300 + extra} allocation vs silent "
+                              f"same counters={sum(a == b for a, b in zip(results, silent[0]))}/{len(seeds)} "
+                              f"same callback sequences and times={sum(a == b for a, b in zip(histories, silent[1]))}/{len(seeds)}")
                     same = sum(a == b for a, b in zip(results, baseline))
                     if offset and same != len(seeds):
                         raise ValueError(f"{name} late control changed IP counters without a radio hit")
@@ -74,7 +112,6 @@ def main():
                               f"matches any clean seed={sum(row in clean for row in results)}/{len(seeds)}")
                     print(f"gap={1300 + extra} offset={offset} {name} unchanged IP successes={same}/{len(seeds)}",
                           flush=True)
-    count = 2 * (1 + 2 * (len(FAULTS) - 1)) * len(seeds)
     print(f"PASS  {count} ten-round intervals with 40 wired replies and ten first-leg replies each")
 
 

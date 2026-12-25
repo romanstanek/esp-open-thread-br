@@ -193,6 +193,8 @@ def replay(root, builds, images):
     event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
     assert event["direction"] == "p4_to_mp10" and event["timing"]["return_excess_ms"] == 1200
     assert event["retry_pattern"] is None
+    assert event["callback_gap"] is None
+    assert event["no_direct_expirations"] is (True if extended["mp10"] and extended["p4"] else None)
     assert event["peer_router_events"]["mp10"] == ([] if routers["mp10"] else None)
     expected = [dict(change="removed", offset_ms=124600), dict(change="added", offset_ms=125643)]
     assert event["peer_router_events"]["p4"] == (expected if routers["p4"] else None)
@@ -230,7 +232,26 @@ def replay(root, builds, images):
         assert event["request"] == ("not_observed" if missing == "request" else "current")
         assert event["reply"] == "not_observed" and event["timing"] is None
         assert event["direct_expirations"] == {k: int(k == transmitter) for k in clean_logs}
+        assert event["callback_gap"] == missing
+        assert event["no_direct_expirations"] is False
         assert event["retry_pattern"] == missing
+
+    # The same isolated reply gap is visible without any direct expiration.
+    rebuild("reply", None)
+    event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+    assert event["callback_gap"] == "reply" and event["retry_pattern"] is None
+    assert event["no_direct_expirations"] is True
+
+    # Replace the preceding request while preserving totals and sequence 14.
+    # Sequence 13 has fallen out of the ring by the next poll.
+    mp = root / "mp10.log"
+    changed, n = re.subn(r"( req_seq=\S*)000d000e000f", r"\g<1>002a000e000f", mp.read_text())
+    assert n == 1
+    mp.write_text(changed)
+    event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+    assert event["request"] == "current" and event["reply"] == "not_observed"
+    assert event["callback_gap"] is None and event["retry_pattern"] is None
+    assert event["no_direct_expirations"] is True
 
     # Both directions use sequence 14. P4 observes neither the request
     # nor the reply from MP10. One expiration could fit either gap.
@@ -247,6 +268,7 @@ def replay(root, builds, images):
         assert loss["reply"] == "not_observed" and loss["timing"] is None
         assert loss["direct_expirations"] == {"mp10": 1, "p4": 0}
         assert loss["retry_pattern"] is None
+        assert loss["callback_gap"] is None and loss["no_direct_expirations"] is False
     # Both clocks wrap inside the three-probe bracket.
     for board in ("p4", "mp10"):
         start = START + list(PROFILES).index(board) + 1

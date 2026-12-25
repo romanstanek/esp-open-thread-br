@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import MAC
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
-from soak_echo import (analyze, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
+from soak_echo import (analyze, gap_candidate, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
                        retry_evidence, sequences)
 
 
@@ -58,7 +58,8 @@ class Echo(unittest.TestCase):
         loss = dict(interval_mac=mac, interval_mesh={"mp10_to_p4": forward, "p4_to_mp10": reverse})
 
         def check(request="not_observed", reply="not_observed"):
-            return retry_evidence(loss, boot, "mp10", "p4", request, reply)
+            gap = gap_candidate(loss, "mp10", "p4", request, reply)
+            return retry_evidence(loss, boot, "mp10", "p4", gap)
 
         counts = {"mp10": 1, "p4": 0}
         self.assertEqual(check(), (counts, "request"))
@@ -75,6 +76,7 @@ class Echo(unittest.TestCase):
         self.assertEqual(check(), ({"mp10": 1, "p4": None}, None))
         boot["p4"] = True
         mac["mp10"] = None
+        self.assertEqual(gap_candidate(loss, "mp10", "p4", "not_observed", "not_observed"), "request")
         self.assertEqual(check(), ({"mp10": None, "p4": 0}, None))
         mac["mp10"] = {"mac_direct_exp": 0}
         mac["p4"]["mac_direct_exp"] = 1
@@ -82,6 +84,9 @@ class Echo(unittest.TestCase):
         self.assertIsNone(check("current")[1])
         forward["requests_observed"] = 10
         self.assertEqual(check("current")[1], "reply")
+        mac["p4"]["mac_direct_exp"] = 0
+        self.assertEqual(gap_candidate(loss, "mp10", "p4", "current", "not_observed"), "reply")
+        self.assertIsNone(check("current")[1])
         mac["p4"]["mac_direct_exp"] = 2
         self.assertIsNone(check("current")[1])
 
@@ -219,6 +224,8 @@ class Echo(unittest.TestCase):
             self.assertTrue(result["diagnostic_only"])
             event, = result["timeouts"]
             self.assertEqual(event["direct_expirations"], {"mp10": None, "p4": None})
+            self.assertIsNone(event["no_direct_expirations"])
+            self.assertIsNone(event["callback_gap"])
             self.assertEqual(event["mac_context"]["following"], dict(sample_bounds=[1, 2], mp10=None, p4=None))
             self.assertIsNone(event["retry_pattern"])
             self.assertEqual((event["request"], event["reply"]), ("current", "following"))
@@ -242,6 +249,8 @@ class Echo(unittest.TestCase):
             self.assertEqual(event["mac_context"]["following"]["p4"],
                              dict(mac_direct_exp=1, mac_unknown=3, mac_sec=2))
             self.assertEqual(event["direct_expirations"]["p4"], 0)
+            self.assertIsNone(event["no_direct_expirations"])
+            self.assertIsNone(event["callback_gap"])
             self.assertIsNone(event["retry_pattern"])
             timed = history + b"req_ms\0reply_ms\0"
             install("mp10", UART_BOOT_FORMAT + timed)
