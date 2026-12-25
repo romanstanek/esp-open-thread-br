@@ -174,6 +174,23 @@ static bool stopping_manager; // under the same lock, only during synchronous te
 // retires a generation. The TCP/IP thread may clear its pending bit.
 static atomic_uint initial_ra;
 static bool initial_sample_requested; // OT lock, once per manager lifetime
+// The callback schedules policy evaluation on the current instance. It
+// retains neither the routing manager nor a prebuilt advertisement.
+static void (*initial_retry)(otInstance *);
+static otInstance *initial_owner;
+
+void lab_initial_ra_defer(otInstance *ot, void (*retry)(otInstance *))
+{
+    if (stopping_manager || lab_initial_ra_unconfirmed(ot)) return;
+    initial_owner = ot;
+    initial_retry = retry;
+}
+
+static void clear_initial_retry(void)
+{
+    initial_retry = NULL;
+    initial_owner = NULL;
+}
 
 bool lab_initial_ra_unconfirmed(otInstance *ot)
 {
@@ -184,6 +201,7 @@ bool lab_initial_ra_unconfirmed(otInstance *ot)
 void lab_initial_ra_reset(otInstance *ot)
 {
     (void)ot;
+    clear_initial_retry();
     initial_sample_requested = false;
     atomic_store(&initial_ra, (atomic_load(&initial_ra) & ~1u) + 2u);
 }
@@ -1264,18 +1282,29 @@ static bool routes_still_current(otInstance *ot, const struct routes *r, int64_t
 static struct routes ra_routes;
 static unsigned ra_epoch;
 
-bool lab_initial_ra_ready(otInstance *ot)
+static bool initial_active(otInstance *ot)
 {
-    bool active = current.up && armed && lab_enabled() && !atomic_load(&link_lost) &&
+    return current.up && armed && lab_enabled() && !atomic_load(&link_lost) &&
            current.link_epoch == lab_link_epoch() && ra_routes.session == lab_generation() &&
            partition.stable && !partition.election_until_ms && !partition.missing_until_ms &&
            partition.id == otThreadGetPartitionId(ot) && eligible(ot) &&
            otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
-    bool ready = active && ra_routes.valid && !ra_routes.waiting && lab_auto_ready() &&
+}
+
+static bool initial_installed(otInstance *ot)
+{
+    return ra_routes.valid && !ra_routes.waiting && lab_auto_ready() &&
            ra_epoch == lab_discovery_epoch() &&
            routes_still_current(ot, &ra_routes, esp_timer_get_time() / 1000);
+}
+
+bool lab_initial_ra_ready(otInstance *ot)
+{
+    bool active = initial_active(ot);
+    bool ready = active && initial_installed(ot);
     // The TCP/IP callback may finish before enqueue returns.
     if (ready) {
+        clear_initial_retry(); // A periodic evaluation may win the race.
         atomic_fetch_or(&initial_ra, 1u);
     } else if (active && !initial_sample_requested && !ra_routes.link_valid && rx && !stopping_manager) {
         // This first RA cannot reach the usual post-send wake until routes
@@ -1594,6 +1623,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         ra_epoch = lab_discovery_epoch();
         ra_routes.valid = routes.valid && routes.session == lab_generation() && lab_auto_ready() &&
                           next.link_epoch == lab_link_epoch();
+        if (initial_retry && initial_owner == ot && initial_active(ot) && initial_installed(ot)) {
+            void (*retry)(otInstance *) = initial_retry;
+            clear_initial_retry();
+            retry(ot); // The timer callback must recheck readiness before sending.
+        }
 #endif
         bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
             lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&

@@ -235,19 +235,25 @@ static struct {
     bool sample;
     unsigned due;
     bool notify;
-    void *manager;
-    void (*retry)(void *);
+    const DiscoveredApi *routes;
+    unsigned epoch, stale;
+    void (*retry)(otInstance *);
 } initialRa;
 
 extern "C" void lab_initial_ra_reset(otInstance *ot)
 {
-    if (ot == initialRa.gateway) initialRa.retry = nullptr;
+    if (ot == initialRa.gateway)
+    {
+        initialRa.retry = nullptr;
+    }
 }
 
-extern "C" void lab_test_ra_defer(otInstance *ot, void *manager, void (*retry)(void *))
+extern "C" void lab_initial_ra_defer(otInstance *ot, void (*retry)(otInstance *))
 {
     if (ot != initialRa.gateway || !initialRa.notify) return;
-    initialRa.manager = manager;
+    // A successful enqueue may still be awaiting output confirmation.
+    // A denial in this state must use only the normal delayed retry.
+    VerifyOrQuit(!initialRa.drop || !initialRa.failed);
     initialRa.retry = retry;
 }
 
@@ -279,8 +285,14 @@ extern "C" bool lab_initial_ra_ready(otInstance *ot)
     if (ot != initialRa.gateway) return true;
     const unsigned elapsed = Now() - initialRa.start;
     if (!initialRa.first) initialRa.first = elapsed;
-    if (!initialRa.installed)
+    const bool stale = initialRa.routes && initialRa.epoch != initialRa.routes->discovery_epoch();
+    if (!initialRa.installed || stale)
     {
+        if (stale)
+        {
+            ++initialRa.stale;
+            printf("gate_stale ms=%u\n", elapsed);
+        }
         if (initialRa.sample && !initialRa.due)
         {
             Ip6::Prefix link, omr;
@@ -296,8 +308,12 @@ extern "C" bool lab_initial_ra_ready(otInstance *ot)
         ++initialRa.blocked;
         if (initialRa.failed) ++initialRa.skipped;
     }
-    else initialRa.allowed = elapsed;
-    return initialRa.installed;
+    else
+    {
+        initialRa.retry = nullptr;
+        initialRa.allowed = elapsed;
+    }
+    return initialRa.installed && !stale;
 }
 
 #include "first_rio.hpp"

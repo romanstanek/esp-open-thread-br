@@ -12,6 +12,7 @@ function(openbr_first_ra source output)
     string(REPLACE "namespace ot {" [=[extern "C" bool lab_initial_ra_ready(otInstance *aInstance);
 extern "C" bool lab_initial_ra_unconfirmed(otInstance *aInstance);
 extern "C" void lab_initial_ra_reset(otInstance *aInstance);
+extern "C" void lab_initial_ra_defer(otInstance *, void (*)(otInstance *));
 
 namespace ot {]=] code "${code}")
     string(REPLACE "    SendRouterAdvertisement(kInvalidateAllPrevPrefixes);"
@@ -20,6 +21,14 @@ namespace ot {]=] code "${code}")
     string(REPLACE "        SendRouterAdvertisement(kAdvPrefixesFromNetData);" [=[        if ((mTxRaInfo.mTxCount == 0 || lab_initial_ra_unconfirmed(&GetInstance())) &&
             !lab_initial_ra_ready(&GetInstance()))
         {
+            // An earlier enqueue can be confirmed concurrently by TCP/IP.
+            // Only a manager with no successful send may request acceleration.
+            if (mTxRaInfo.mTxCount == 0)
+            {
+                lab_initial_ra_defer(&GetInstance(), [](otInstance *aInstance) {
+                    static_cast<Instance *>(aInstance)->Get<RoutingManager>().ScheduleRoutingPolicyEvaluation(kImmediately);
+                });
+            }
             ScheduleRoutingPolicyEvaluation(kAfterRandomDelay);
             return;
         }

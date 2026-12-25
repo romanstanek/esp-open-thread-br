@@ -791,7 +791,8 @@ class VerifyBoardTests(unittest.TestCase):
             ready = "00123456 T lab_initial_ra_ready\n"
             unconfirmed = "00123478 T lab_initial_ra_unconfirmed\n"
             reset = "0012349a T lab_initial_ra_reset\n"
-            hook = ready + unconfirmed + reset
+            defer = "001234aa T lab_initial_ra_defer\n"
+            hook = ready + unconfirmed + reset + defer
 
             def check(rows, nm=hook, enabled=True):
                 verify_mod.verify_first_ra(build, json.dumps(rows), nm, enabled)
@@ -827,13 +828,26 @@ class VerifyBoardTests(unittest.TestCase):
                          [{"file": "/other.cpp", "command": "cc first_ra.cpp"}]):
                 with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "initial RA source"):
                     check(rows)
-            for symbol in (ready, unconfirmed, reset):
+            for symbol in (ready, unconfirmed, reset, defer):
                 for bad in ("", symbol * 2, symbol.replace(" T ", " t "), symbol.replace(" T ", " D ")):
                     with self.subTest(symbol=symbol, bad=bad), self.assertRaisesRegex(SystemExit, symbol.split()[-1]):
                         check([unit], hook.replace(symbol, bad))
-            for rows, nm in (([stock], ready), ([stock], unconfirmed), ([stock], reset), ([unit], "")):
+            for rows, nm in (([stock], ready), ([stock], unconfirmed), ([stock], reset), ([stock], defer), ([unit], "")):
                 with self.assertRaisesRegex(SystemExit, "non-BTMF"):
                     check(rows, nm, False)
+            generator = project / "boards/first_ra.cmake"
+            generator.write_bytes(b"prior generator")
+            with patch.object(verify_mod, "PRIOR_RA_MODULE", hashlib.sha256(generator.read_bytes()).hexdigest()), \
+                 patch.object(verify_mod, "PRIOR_RA_SHA256", hashlib.sha256(b"prior policy").hexdigest()):
+                with self.assertRaises(SystemExit):
+                    check([unit], ready + unconfirmed + reset)
+                generated.write_bytes(b"prior policy")
+                check([unit], ready + unconfirmed + reset)
+                with self.assertRaises(SystemExit):
+                    check([unit])
+                generator.write_bytes(b"new generator")
+                with self.assertRaises(SystemExit):
+                    check([unit], ready + unconfirmed + reset)
             generated.write_bytes(b"stale")
             with self.assertRaisesRegex(SystemExit, "initial RA source digest"):
                 check([unit])

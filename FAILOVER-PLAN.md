@@ -4619,7 +4619,7 @@ lengthening startup.
 
 ### Rechecking a held advertisement after installation
 
-The 24 December [first RIO sweep](tests/first_rio.py) now runs 22
+The 24 December [first RIO sweep](tests/first_rio.py) now runs 28
 cases per seed with the generated gate in Nexus. After A's 4.5 s
 outage, the first blocked policy evaluation with two favored /64s
 requests one worker sample. The earlier of the next periodic sample
@@ -4630,10 +4630,10 @@ attempt and request bytes for each of 100 seeds.
 
 With each validation delay the wake advanced installation in 98 seeds,
 saving up to 487 ms. OpenThread's policy retry often still determined
-the time of the first advertisement. A separate **simulation-only**
-callback requested an immediate policy evaluation after installation,
-keeping the original delayed retry and normal readiness check. It
-neither transmits a stored advertisement nor authorizes forwarding.
+the time of the first advertisement. The Backbone TMF candidate now
+requests immediate policy reevaluation after verified installation.
+The generated manager keeps its normal retry and minimum advertisement
+spacing. The worker neither sends a cached packet nor authorizes output.
 
 | Validation delay | Earlier advertisements with wake vs periodic | Extra time saved by notification vs wake | Replies after notification |
 | --- | ---: | ---: | ---: |
@@ -4651,9 +4651,60 @@ route selection or hardware scheduling.
 Host tests separately freed a slot after a full-queue wake attempt,
 verified that a repeat evaluation left it free, then stopped and
 restarted the manager and checked that it could request a new sample.
-Firmware verification rejects the Nexus notification hook. Before
-considering a firmware change, test a stop, route replacement and
-failed dispatch between installation and the scheduled evaluation.
+The worker consumes the pending request under the OpenThread lock
+after lwIP apply and relock. It checks the same instance, live link,
+partition, session, discovery epoch, favored prefixes and route
+readiness. Stop or a successful policy evaluation clears the request.
+OpenThread checks readiness again when its timer fires. Only a manager
+with zero successful enqueues can register this request. A pending
+output confirmation uses the existing delayed retry. The generated
+callback retains no manager pointer.
+
+### Faults during installation-triggered evaluation
+
+The same 100 seeds exercised six additional Nexus arms. The simulation
+uses the generated OpenThread scheduling code, a modeled worker and
+readiness callback, and the test forwarding paths. Each fault shares
+the clean notification's initial policy attempt, installation time,
+pre-restart trace and request bytes.
+
+| Injected change | First positive advertisement | Successful replies |
+| --- | --- | ---: |
+| Stop after scheduling, before timer dispatch | None during 6 s observation | 100/100 via B both ways |
+| Install another OMR for 5 s before timer dispatch | 6–3,214 ms after original routes returned | 100/100 |
+| Reject first enqueue | 2,029–3,958 ms after refusal | 100/100 |
+| Reject first enqueue and remove routes | 7–3,685 ms after restoration | 100/100 |
+| Drop after enqueue, omit output confirmation control | 7,000–10,948 ms before restoration | 0/100 |
+| Drop after enqueue, require output confirmation | 13–3,805 ms after restoration | 100/100 |
+
+Stop occurred before the manager prepared any new route option.
+The only zero-lifetime OMR advertisement was the original withdrawal.
+During replacement, changing A's installed prefix advanced its discovery
+epoch while Thread still favored the original OMR. The modeled gate
+rejected 2–3 checks, including the immediate timer. A delayed policy
+retry succeeded after the original pair was installed again.
+
+When a send fault also removed routes, the harness detected it on
+the following millisecond and restored routes 25 seconds after the
+failed attempt. The host sent 1 ms after the first positive advertisement
+except in the stop case, when it used B after one second. Every
+successful return used B. The premature output control deliberately
+omitted the confirmation guard. The candidate retains that guard.
+The measurements are simulated. Hardware dispatch and timing remain open.
+
+All four local builds passed `tools/btmf_fleet.py`. The generated
+manager matched the Nexus policy source byte for byte before test-only
+send fault injection. Its SHA-256 was
+`c22ccb3cfc4d2f2811ac7ed06162b4f8319c641c64ea80f185f5791772e427d7`.
+The verifier checks the new defer symbol and rejects Nexus fault hooks.
+These candidate images were not flashed during the running soak.
+
+| Board | Application ELF SHA-256 |
+| --- | --- |
+| s3 | `1b6c9630a4f48c600bade614a1e29cfaacc56524877f77f34cd51e04d0a5d7da` |
+| waveshare | `81f05b839769d26187eacd822f5725ac3b66ebc637c2faac71b4004eb854ebfc` |
+| mp10 | `5918a91c17e402aa9ef88725325f7841e482a3373a766b4145040e3c2fd44d3f` |
+| p4 | `189c008b2fb749ecb0231f83d59c836974872a769bed240ae6767d1de910e8fc` |
 
 ### Failure to enqueue the first advertisement
 

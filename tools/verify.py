@@ -210,7 +210,9 @@ def verify_spinel_adapter(build, database, board):
 
 
 SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
-FIRST_RA_SHA256 = "1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0"
+FIRST_RA_SHA256 = "c22ccb3cfc4d2f2811ac7ed06162b4f8319c641c64ea80f185f5791772e427d7"
+PRIOR_RA_MODULE = "618173c85b914dceac753cf449d321ed3bf49e30e09fa7f9f75170bacc2491d7"
+PRIOR_RA_SHA256 = "1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0"
 
 
 def first_ra_project(root):
@@ -230,7 +232,8 @@ def verify_first_ra(build, database, nm, btmf):
     if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_(?:fail|drop|defer)\b", nm):
         raise SystemExit("Unexpected Nexus RA test code in firmware")
     hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
-             for name in ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset")}
+             for name in ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset",
+                          "lab_initial_ra_defer")}
     detected = any(hooks.values()) or any(source.name == generated.name for source in sources)
     if not btmf:
         if detected:
@@ -241,7 +244,13 @@ def verify_first_ra(build, database, nm, btmf):
     if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
             or generated.is_symlink() or not generated.is_file()):
         raise SystemExit("Expected only this build's initial RA source exactly once")
-    if hashlib.sha256(generated.read_bytes()).hexdigest() != FIRST_RA_SHA256:
+    # Historical builds must retain the matching generator and symbol set.
+    module = generated.parent.parent / "boards/first_ra.cmake"
+    prior = (module.is_file() and not module.is_symlink() and
+             hashlib.sha256(module.read_bytes()).hexdigest() == PRIOR_RA_MODULE)
+    if prior and hooks.pop("lab_initial_ra_defer"):
+        raise SystemExit("Unexpected installation notification in prior initial RA build")
+    if hashlib.sha256(generated.read_bytes()).hexdigest() != (PRIOR_RA_SHA256 if prior else FIRST_RA_SHA256):
         raise SystemExit("Unexpected initial RA source digest")
     for name, definitions in hooks.items():
         if definitions != ["T"]:

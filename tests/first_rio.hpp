@@ -42,17 +42,20 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
 {
     const bool wait = !strcmp(arm, "installed");
     const bool cancel = !strcmp(arm, "gate-cancel");
-    const bool alternate = cancel || !strcmp(arm, "survivor");
+    const bool stop = !strcmp(arm, "gate-notify-stop");
+    const bool replace = !strcmp(arm, "gate-notify-replace");
+    const bool alternate = stop || cancel || !strcmp(arm, "survivor");
     const bool wake = !strcmp(arm, "wake-early") || !strcmp(arm, "wake-delayed");
     const bool delayed = !strcmp(arm, "delayed") || !strcmp(arm, "wake-delayed");
-    const bool checkOutput = !strcmp(arm, "gate-confirm");
-    const bool drop = checkOutput || !strcmp(arm, "gate-drop");
-    const bool inject = cancel || !strcmp(arm, "gate-lost") || !strcmp(arm, "gate-fail");
-    const bool lose = drop || !strcmp(arm, "gate-lost");
+    const bool checkOutput = !strcmp(arm, "gate-confirm") || !strcmp(arm, "gate-notify-confirm");
+    const bool drop = checkOutput || !strcmp(arm, "gate-drop") || !strcmp(arm, "gate-notify-drop");
+    const bool lost = !strcmp(arm, "gate-lost") || !strcmp(arm, "gate-notify-lost");
+    const bool inject = cancel || lost || !strcmp(arm, "gate-fail") || !strcmp(arm, "gate-notify-fail");
+    const bool lose = drop || lost;
     const bool notify = !strncmp(arm, "gate-notify", 11);
     const bool sample = notify || !strncmp(arm, "gate-wake", 9);
     const char *validation = sample ? arm + (notify ? 11 : 9) : "";
-    if (sample) VerifyOrQuit(!*validation || !strcmp(validation, "-dad") || !strcmp(validation, "-slow"));
+    if (sample && !stop && !replace && !inject && !drop) VerifyOrQuit(!*validation || !strcmp(validation, "-dad") || !strcmp(validation, "-slow"));
     const bool gated = sample || inject || drop || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
     const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad") || !strcmp(validation, "-dad")) ? 1000 :
                            (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow") || !strcmp(validation, "-slow")) ? 12000 : 0;
@@ -90,7 +93,7 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     const unsigned failures = counters->mRaTxFailure, successes = counters->mRaTxSuccess;
     unsigned nextPoll = 0;
     unsigned installed = 0, advertised = 0, qualified = 0, restored = 0;
-    for (unsigned ms = 0; ms <= (inject || drop ? 46000 : 16000 + extra); ++ms)
+    for (unsigned ms = 0; ms <= (inject || drop || replace ? 46000 : 16000 + extra); ++ms)
     {
         if (cancel && initialRa.failed && ms == initialRa.failed + 500)
         {
@@ -116,11 +119,27 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
                    counters->mRaTxSuccess - successes, initialRa.skipped);
             break;
         }
+        if (replace && installed && ms == installed + 5000)
+        {
+            VerifyOrQuit(!t.mediumRio && !initialRa.allowed && initialRa.stale && initialRa.retry);
+            Ip6::Prefix link, omr;
+            otRoutePreference pref;
+            SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(ot, &link));
+            SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref));
+            VerifyOrQuit(link.GetLength() == 64 && t.host.MatchesPrefix(link) && omr == t.omr);
+            const unsigned previous = a.api.discovery_epoch();
+            a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+            initialRa.epoch = a.api.discovery_epoch();
+            VerifyOrQuit(initialRa.epoch != previous);
+            restored = ms;
+            printf("gate_restore ms=%u stale=%u\n", ms, initialRa.stale);
+        }
         if (lose && initialRa.failed && !restored)
         {
-            if (ms == initialRa.failed)
+            if (initialRa.installed)
             {
-                VerifyOrQuit(!t.mediumRio && counters->mRaTxFailure == failures + inject &&
+                VerifyOrQuit(ms == initialRa.failed + unsigned(notify) && !t.mediumRio &&
+                             counters->mRaTxFailure == failures + inject &&
                              counters->mRaTxSuccess == successes + drop);
                 a.api.routes(nullptr, nullptr);
                 initialRa.installed = false;
@@ -172,10 +191,36 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
                     if (gated) initialRa.installed = true;
                     if (notify)
                     {
-                        VerifyOrQuit(initialRa.retry && initialRa.manager && !t.mediumRio);
-                        initialRa.retry(initialRa.manager);
+                        VerifyOrQuit(initialRa.retry && !t.mediumRio);
+                        auto retry = initialRa.retry;
                         initialRa.retry = nullptr;
+                        retry(ot);
                         printf("gate_notify ms=%u\n", ms);
+                        if (replace)
+                        {
+                            initialRa.routes = &a.api;
+                            initialRa.epoch = a.api.discovery_epoch();
+                            omr.mPrefix.mFields.m8[7] ^= 1;
+                            a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+                            VerifyOrQuit(initialRa.epoch != a.api.discovery_epoch());
+                        }
+                        if (stop)
+                        {
+                            t.stopped = Now();
+                            initialRa.installed = false;
+                            a.api.routes(nullptr, nullptr);
+                            SuccessOrQuit(otBorderRoutingSetEnabled(ot, false));
+                            SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, false));
+                            sim.AdvanceTime(1000);
+                            VerifyOrQuit(t.lan.mInfraIf.HasAddress(t.host) && t.Send(b, true));
+                            sim.AdvanceTime(5000);
+                            VerifyOrQuit(!initialRa.allowed && !initialRa.retry && !t.mediumRio &&
+                                         otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_DISABLED &&
+                                         counters->mRaTxFailure == failures);
+                            printf("gate_stop ms=%u end=%u success=%u zero=%u\n", ms, Now()-start,
+                                   counters->mRaTxSuccess-successes, t.zeroRio);
+                            break;
+                        }
                     }
                 }
             }
@@ -208,7 +253,9 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             printf("drop ms=%u restored=%u skipped=%u errors=%u success=%u\n", initialRa.failed, restored,
                    initialRa.skipped, counters->mRaTxFailure - failures, counters->mRaTxSuccess - successes);
         }
-        VerifyOrQuit(initialRa.blocked && initialRa.allowed >= installed &&
+        if (replace) VerifyOrQuit(restored && advertised >= restored && !initialRa.retry);
+        if (stop) VerifyOrQuit(initialRa.blocked == 1 && !advertised);
+        else VerifyOrQuit(initialRa.blocked && initialRa.allowed >= installed &&
                      (cancel ? initialRa.failed && !advertised :
                       initialRa.allowed == (drop && !checkOutput ? initialRa.failed : advertised)));
         printf("gate first=%u blocked=%u allowed=%u\n", first, initialRa.blocked, initialRa.allowed);

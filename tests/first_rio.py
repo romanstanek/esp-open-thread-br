@@ -36,8 +36,11 @@ def run(binary, seed, arm):
     frames = [(int(us), src, dst, bytes.fromhex(data)) for _, us, src, dst, data in
               (line.split() for line in lines if line.startswith("tap "))]
     (time, source, gateway, packet), = [f for f in frames if f[3][40] == 128]
+    stop = arm == "gate-notify-stop"
+    replace = arm == "gate-notify-replace"
+    fault = arm.replace("gate-notify-", "gate-")
     cancel = arm == "gate-cancel"
-    assert source == host and gateway == (b if arm == "survivor" or cancel else a)
+    assert source == host and gateway == (b if arm == "survivor" or cancel or stop else a)
     assert decode_echo(packet, True) == (123, 1, b"\x01" * 8)
     peer = IPv6Address(packet[24:40])
     routes = []
@@ -61,7 +64,14 @@ def run(binary, seed, arm):
     drops = [line for line in lines if line.startswith("drop ")]
     cancellations = [line for line in lines if line.startswith("cancel ")]
     failed = restored = skipped = 0
-    if cancel:
+    stops = [line for line in lines if line.startswith("gate_stop ")]
+    if stop:
+        ms = int(result["installed"])
+        assert stops == [f"gate_stop ms={ms} end={ms+6000} success=0 zero=1"]
+        assert not cancellations and not any(t > cut and ip[40] == 134 for t, _, _, ip in frames)
+        assert result["advertised"] == "0" and time == install + 1000000
+        first = None
+    elif cancel:
         line, = cancellations
         row = dict(field.split("=") for field in line.split()[1:])
         failed = restart + int(row["failed"]) * 1000
@@ -76,8 +86,20 @@ def run(binary, seed, arm):
         assert not cancellations
         first, lifetime = next((t, ttl) for t, ttl in routes if t > cut and ttl)
         assert lifetime == 1800 and first == restart + int(result["advertised"]) * 1000
+    assert stop or not stops
+    changes = [line for line in lines if line.startswith("gate_restore ")]
+    stale = [int(line.split("=")[1]) for line in lines if line.startswith("gate_stale ms=")]
+    if replace:
+        ms = int(result["installed"])
+        assert stale and stale[0] == ms and stale == sorted(set(stale)) and stale[-1] <= ms+5000
+        assert changes == [f"gate_restore ms={ms+5000} stale={len(stale)}"]
+        restored = install + 5000000
+        assert 0 <= first-restored <= 4000000
+        skipped = len(stale)
+    else:
+        assert not changes and not stale
     attempt, blocked = first, 0
-    if arm in ("gate-fail", "gate-lost"):
+    if fault in ("gate-fail", "gate-lost"):
         line, = failures
         fields = dict(field.split("=") for field in line.split()[1:])
         failed = restart + int(fields["ms"]) * 1000
@@ -85,7 +107,7 @@ def run(binary, seed, arm):
         assert install <= failed < first == restart + int(fields["retry"]) * 1000
         assert fields["allowed"] == fields["retry"]
         assert not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
-        if arm == "gate-lost":
+        if fault == "gate-lost":
             restored = restart + int(fields["restored"]) * 1000
             assert restored == failed + 25000000 and skipped > 0
         else:
@@ -93,7 +115,7 @@ def run(binary, seed, arm):
         assert 0 <= first - (restored or failed) <= 4000000
     else:
         assert not failures
-    if arm in ("gate-drop", "gate-confirm"):
+    if fault in ("gate-drop", "gate-confirm"):
         line, = drops
         row = dict(field.split("=") for field in line.split()[1:])
         failed = restart + int(row["ms"]) * 1000
@@ -102,7 +124,7 @@ def run(binary, seed, arm):
         assert install <= failed < first and restored == failed + 25000000
         assert not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
         assert (row["errors"], row["success"]) == ("0", "2")
-        if arm == "gate-drop":
+        if fault == "gate-drop":
             assert not skipped and time < restored
         else:
             assert skipped > 0 and 0 <= first - restored <= 4000000
@@ -114,9 +136,12 @@ def run(binary, seed, arm):
         attempt = restart + int(gate["first"]) * 1000
         blocked = int(gate["blocked"])
         allowed = restart + int(gate["allowed"]) * 1000
-        assert blocked > 0 and attempt < allowed == (failed if cancel or arm == "gate-drop" else first)
-        if not failed:
-            assert 0 <= first - install <= 4000000
+        if stop:
+            assert blocked == 1 and allowed == restart
+        else:
+            assert blocked > 0 and attempt < allowed == (failed if cancel or fault == "gate-drop" else first)
+            if not failed:
+                assert 0 <= first - (restored or install) <= 4000000
     else:
         assert not gates
     periodic = restart + (attempt - restart + 499999) // 500000 * 500000
@@ -131,13 +156,13 @@ def run(binary, seed, arm):
         ms = (attempt - restart) // 1000
         assert requests == [f"gate_sample requested={ms} due={ms+10}"]
         assert prefixes == [f"gate_prefix ms={(qualified-restart)//1000}"]
-        assert not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
+        assert stop or not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
     else:
         assert not requests and not prefixes
     extra = 1000000 if arm.endswith("dad") else 12000000 if arm.endswith("slow") else 0
     assert install == qualified + extra
     assert time == restart + int(result["sent"]) * 1000
-    if not cancel:
+    if not cancel and not stop:
         target = first + (250000 if arm.endswith("delayed") else 1000)
         assert time == (max(target, install) if arm == "installed" else target)
     accepted = gateway == b or time >= (restored or install)
@@ -157,12 +182,40 @@ def run(binary, seed, arm):
                  failed, restored, skipped)
 
 
+FAULTS = tuple("gate-notify-" + name for name in ("stop", "replace", "fail", "lost", "drop", "confirm"))
+
+
+def faults(runs):
+    clean = runs["gate-notify"]
+    for arm in FAULTS:
+        case = runs[arm]
+        assert case.baseline == clean.baseline and case.attempt == clean.attempt
+        assert case.install == clean.install and case.blocked == clean.blocked + case.skipped
+        assert case.received == (arm != "gate-notify-drop")
+        if arm not in ("gate-notify-stop", "gate-notify-replace"):
+            assert case.failed == clean.first
+    return runs
+
+
+def fault_summary(runs):
+    for arm in FAULTS:
+        cases = [row[arm] for row in runs]
+        waits = [(case.first - (case.restored or case.failed)) // 1000 for case in cases if case.first]
+        skipped = [case.skipped for case in cases]
+        if arm == "gate-notify-drop":
+            timing = f"before_restoration_ms={-max(waits)}..{-min(waits)}"
+        else:
+            timing = f"after_ready_ms={min(waits)}..{max(waits)}" if waits else "stopped_ms=6000"
+        print(f"PASS  {arm} replies={sum(case.received for case in cases)}/{len(cases)} "
+              f"skipped={min(skipped)}..{max(skipped)} {timing}")
+
+
 def paired(binary, seed):
     try:
         arms = ("early", "delayed", "installed", "survivor", "wake-early", "wake-delayed",
                 "dad", "slow", "gate", "gate-dad", "gate-slow", "gate-fail", "gate-lost", "gate-cancel",
                 "gate-drop", "gate-confirm", "gate-wake", "gate-wake-dad", "gate-wake-slow",
-                "gate-notify", "gate-notify-dad", "gate-notify-slow")
+                "gate-notify", "gate-notify-dad", "gate-notify-slow", *FAULTS)
         runs = {arm: run(binary, seed, arm) for arm in arms}
         early = runs["early"]
         for case in runs.values():
@@ -190,7 +243,7 @@ def paired(binary, seed):
             case = runs[arm]
             assert case.received == (arm != "gate-drop") and case.failed == runs["gate"].first
             assert case.blocked == runs["gate"].blocked + case.skipped
-        return runs
+        return faults(runs)
     except Exception as error:
         raise ValueError(f"first RIO seed {seed}: {error}") from error
 
@@ -199,6 +252,7 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]) / "openbr-stop-path"
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(pool.map(lambda seed: paired(binary, seed), range(1, 101)))
+    fault_summary(runs)
     totals = {arm: sum(row[arm].received for row in runs) for arm in runs[0]}
     gaps = [(row["early"].install - row["early"].first) // 1000 for row in runs]
     assert 0 < totals["early"] < totals["delayed"] < len(runs)

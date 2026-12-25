@@ -3519,6 +3519,22 @@ static void initial_ra_output_tests(void)
     esp_openthread_lock_release();
 }
 
+static unsigned policy_retries;
+static void retry_policy(otInstance *ot)
+{
+    assert(locked && ot == esp_openthread_get_instance());
+    assert(!initial_retry && !initial_owner && !lab_initial_ra_unconfirmed(ot));
+    assert(initial_active(ot) && initial_installed(ot));
+    policy_retries++;
+}
+
+static void defer_policy(void)
+{
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    lab_initial_ra_defer(esp_openthread_get_instance(), retry_policy);
+    esp_openthread_lock_release();
+}
+
 static void initial_ra_tests(void)
 {
     const otDeviceRole roles[] = {OT_DEVICE_ROLE_LEADER, OT_DEVICE_ROLE_ROUTER};
@@ -3552,7 +3568,12 @@ static void initial_ra_tests(void)
             assert(xQueueReceive(rx, &item, 0) && item.session == 1 && !item.msg);
         }
         assert(!initial_ra_ready() && rx->count == (queued ? queued-1 : 1));
+        const unsigned retries = policy_retries;
+        defer_policy();
+        defer_policy();
+        assert(initial_retry == retry_policy);
         step(now + 10);
+        assert(initial_retry && policy_retries == retries);
         for (unsigned j = 2; j < queued; ++j) {
             struct pending_nd item;
             assert(xQueueReceive(rx, &item, 0) && item.session == j + 1 && !item.msg);
@@ -3562,7 +3583,16 @@ static void initial_ra_tests(void)
         delay_auto_dad = auto_tentative = false;
         check_ra_before_relock = true;
         step(now + 500);
+        assert(policy_retries == retries + 1 && !initial_retry);
+        // A stale prefix between scheduling and evaluation still blocks output.
+        replace_omr = true;
+        assert(!initial_ra_ready());
+        defer_policy();
+        replace_omr = false;
         assert(!check_ra_before_relock && initial_ra_ready());
+        assert(!initial_retry && !initial_owner);
+        defer_policy(); // A send awaiting confirmation cannot arm a retry.
+        assert(!initial_retry);
 
         // Until apply completes, even a routine refresh can discover
         // a duplicate and withdraw the pair during RA construction.
@@ -3639,7 +3669,14 @@ static void initial_ra_tests(void)
         step(now + 10);
         assert(!rx->count && initial_ra_ready());
         initial_ra_output_tests();
+        assert(policy_retries == retries + 1);
+        no_omr = true;
+        assert(!initial_ra_ready());
+        defer_policy();
+        assert(initial_retry);
         infra_stop();
+        no_omr = false;
+        assert(!initial_retry && !initial_owner && policy_retries == retries + 1);
         assert(!initial_ra_ready());
     }
     puts("PASS  initial RA requires a live neighbor and confirmed routes on routers and leaders");
