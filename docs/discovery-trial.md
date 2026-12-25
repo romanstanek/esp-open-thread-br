@@ -388,6 +388,14 @@ the bench registration is still live. They may arrive separately.
 All four records must stay live through the first complete update
 browse. A refresh exactly at expiry is too late. If several copies
 of a changed record share its first timestamp, each must set cache-flush.
+The physical `update` marker precedes the local clear and re-add.
+Until the first changed SRV or TXT or the first update probe, whichever
+comes first, the server can still refresh the old data. The capture
+checker counts this toward the remaining cache lifetime. It rejects a
+refresh tied with that boundary, a later regression and a reply mixing
+a new port with old TXT or vice versa. Native simulations that mark
+the update itself keep the stricter check from the marker onward.
+
 The old value may be withdrawn in the replacement packet or strictly
 later. A separate goodbye at the same timestamp leaves ordering ambiguous
 and fails the check.
@@ -543,7 +551,12 @@ must each follow the last live sample and fall between 1.25 seconds
 before and three seconds after estimated expiry. Separate frames are
 valid. Later repeats cannot correct an early withdrawal. Start the
 quiet probe after all four first goodbyes and the original TTLs expire.
-A later observed renewal moves the deadline. The pinned client clears
+A later observed renewal moves the deadline. Compare the latest inferred
+start of each renewal with the earliest projected expiry of the preceding
+grant, allowing 1.25 seconds for observation uncertainty. A slow final
+read of the old lease cannot extend its renewal window.
+
+The pinned client clears
 its host, services and retry state on `host clear`. Allow one in-flight
 update. The checker subtracts 180 seconds from each new projected
 expiry to estimate when the server granted it. It rejects two or more

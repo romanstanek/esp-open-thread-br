@@ -517,6 +517,26 @@ class Driver(unittest.TestCase):
             self.assertEqual((len(lab.queries), lab.removals), (7, 0))
             self.assertFalse(lab.active)
 
+    def test_lamp_client_reads_must_finish_on_the_same_boot(self):
+        lab = Bench()
+        exchange = lab.exchange
+
+        def reboot(board, command):
+            reply = exchange(board, command)
+            if board == "waveshare" and command == "ot srp client service" and len(lab.queries) == 7:
+                # The last client read succeeds but belongs to the previous
+                # boot. A serial reconnect can still present the same port.
+                key = board, "lab status"
+                lab.replies[key] = lab.replies[key].replace(pub.boot_line(board), "uart_boot_id=0123456789abcdef")
+                lab.rebooted = True
+            return reply
+
+        with patch.object(lab, "exchange", reboot), self.assertRaisesRegex(ValueError, "topology changed"):
+            lab.execute()
+        self.assertTrue(lab.rebooted)
+        self.assertEqual((len(lab.queries), lab.removals), (7, 0))
+        self.assertFalse(lab.active)
+
     def test_stalled_socket_blocks_removal(self):
         lab = Bench()
         exchange = lab.console.exchange

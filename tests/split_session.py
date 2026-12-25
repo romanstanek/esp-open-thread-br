@@ -88,7 +88,7 @@ mdns_required=0"""
             self.live["p4"] = 0
         self.assertCountEqual([k for k, cmd in self.commands if cmd == OFF], PORTS)
         self.assertEqual(self.closing, {"p4"})
-        self.assertEqual(self.sleeps, 43)  # Two opens, one release, 40 stalled retries.
+        self.assertEqual(self.ns, 4_200_000_000)  # Two opening polls, then four seconds for both releases.
 
     def test_last_moment_open_and_delayed_release(self):
         self.opened["mp10"] = 0
@@ -106,6 +106,27 @@ mdns_required=0"""
             enable(False)
             self.assertEqual(self.ns, 6_800_000_000)
         self.assertEqual(len(self.commands), 4)
+
+    def test_second_gateway_cannot_restart_deadline(self):
+        for phase in ("open", "release", "cleanup"):
+            delayed = set()
+            def exchange(board, cmd):
+                reply = self.exchange(board, cmd)
+                if (cmd == "lab srp status" and self.commands and board not in delayed
+                        and (board in self.active) == (phase == "open")):
+                    delayed.add(board)
+                    self.ns += 2_100_000_000
+                return reply
+
+            self.commands.clear()
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "deadline missed"), \
+                    mdns(exchange, PORTS, clock=self) as enable:
+                enable(True)
+                if phase == "release":
+                    enable(False)
+            self.assertEqual(delayed, set(PORTS))
+            self.assertFalse(self.active)
+            self.assertEqual({board for board, cmd in self.commands if cmd == OFF}, set(PORTS))
 
     def test_slow_poll_cannot_report_late_success(self):
         for state in (True, False):

@@ -24,10 +24,20 @@ def mdns(exchange, ports, *, clock=time):
         require(isinstance(text, str), "missing SRP status")
         return status(text, ports[board], enabled, True)
 
+    command_end = {}
+
+    def toggle(board, enabled):
+        try:
+            exchange(board, "lab srp mdns " + ("on" if enabled else "off"))
+        finally:
+            # A timed-out cleanup command can still have taken effect.
+            command_end[board] = now()
+
     def settle(board, enabled, old=None, cleanup=False):
         # Firmware allows 3000 ms for setup. Give each gateway one more
         # second to observe completion, including time spent in status calls.
-        previous = now()
+        # Time spent on the other console counts against this board too.
+        previous = command_end[board]
         deadline = previous + 4_000_000_000
         last = old
         timeout = "mDNS open deadline missed" if enabled else "mDNS release state deadline missed"
@@ -82,7 +92,7 @@ def mdns(exchange, ports, *, clock=time):
             require(before[board].session == current[board].session, "unexpected mDNS session change")
         dirty = True
         for board in GATEWAYS:
-            exchange(board, "lab srp mdns " + ("on" if enabled else "off"))
+            toggle(board, enabled)
         after = {board: settle(board, enabled, before[board]) for board in GATEWAYS}
         current, active, dirty = after, enabled, False
 
@@ -97,4 +107,4 @@ def mdns(exchange, ports, *, clock=time):
                 for board in GATEWAYS:
                     cleanup.callback(check_off, board)
                 for board in GATEWAYS:
-                    cleanup.callback(exchange, board, "lab srp mdns off")
+                    cleanup.callback(toggle, board, False)

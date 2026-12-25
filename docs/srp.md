@@ -1420,7 +1420,10 @@ excerpts, exercise both mDNS sessions, remove the disposable Waveshare
 directory. Keep the original add receipts from this session, each as
 a tuple of the exact command and the corresponding `Done` response.
 The runner never resends the add commands. Each gateway has four seconds
-to show that its socket opened or was released, including status calls.
+from the end of its toggle command to show that its socket opened or
+was released. Time spent on the other console counts against this
+window, including during cleanup. Both shutdowns are attempted even
+when a command times out.
 This covers the firmware's three-second opening window. Keep a separate
 timeout on each exchange. Before removal the runner allows two extra
 seconds for the tap to deliver buffered probes without resending them.
@@ -1434,7 +1437,10 @@ A completed automatic restore followed by a clean stop is valid. Keep
 the full console logs because replay cannot reconstruct the omitted rows.
 The runner compares forwarding permissions and counters from the initial
 registration through the final phase, including the second registration
-check and the last four reads of group and host status before removal.
+check and the final group and host status reads on all four boards.
+After reading the lamp client, it checks Waveshare identity and
+forwarding again before removal. A changed boot or permission aborts
+removal even if the preceding service reply was valid.
 The standalone registration excerpts preserve their earlier format.
 Only the five phase logs retain the paired status samples for replay.
 

@@ -200,6 +200,9 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             # after the registration check. Read Waveshare last.
             split_trial.check_hosts(live, expected, forwarding)
             split_registration.recheck_lamp(exchange, servers[1], peers[1], ports["p4"])
+            # Bracket the five client reads with the publisher's identity.
+            # A successful service reply may precede a boot change.
+            split_trial.check_hosts(live, {"waveshare": expected["waveshare"]}, forwarding)
             # Include frames delivered while the final board reads ran.
             flush()
             check(path, opened, restored=browser)

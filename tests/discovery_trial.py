@@ -76,6 +76,29 @@ class Trial(unittest.TestCase):
                     self.check(lambda *_: None, [(when, changed)])
                 self.check(lambda *_: None, [(when, changed.replace(b"bench", b"other"))])
 
+    def test_refresh_during_local_edit(self):
+        # The physical marker precedes two CLI commands. The old server
+        # record can refresh until the new data or the first probe arrives.
+        times = TIMES.copy()
+        times[2] -= 1_000_000
+        def check(extra):
+            return trial.verify_capture(capture(lambda *_: None, extra), times, ROUTER, BROWSER, PEER)
+
+        report = check([(18, response(1))])
+        self.assertEqual(report["update_wire"]["first_srv_ms"], 2001)
+        for mixed in (response(2).replace(b"v=2", b"v=1"), response(1).replace(b"v=1", b"v=2")):
+            with self.assertRaisesRegex(ValueError, "stale"):
+                check([(18, mixed)])
+        for kind in (SRV, TXT):
+            old = response(1, kinds=(kind,))
+            new = response(2, kinds=(kind,))
+            for events in ([(18, old), (18, new)], [(18, new), (18, old)],
+                           [(19, old)], [(20, old)], [(21, old)]):
+                with self.subTest(kind=kind, events=events), self.assertRaisesRegex(ValueError, "stale"):
+                    check(events)
+            with self.assertRaisesRegex(ValueError, "expired bench"):
+                check([(18, response(1, kinds=(kind,), ttl=2))])
+
     def test_wire_update_timing(self):
         for srv, txt in ((18, 19), (19, 18), (18, 18)):
             updates = [(srv, response(2, kinds=(SRV,))), (txt, response(2, kinds=(TXT,)))]
@@ -213,6 +236,29 @@ class Trial(unittest.TestCase):
         replay(250_000_000)
         with self.assertRaisesRegex(ValueError, "missing original studio grant"):
             replay(250_000_001)
+
+    def test_delayed_sample_cannot_extend_renewal_window(self):
+        second = trial.SECOND
+        times = [s * second for s in (1, 2, 3, 4, 10, 205, 710, 720)]
+
+        def replay(grant_ms, delay_ms=0):
+            samples = [f"{s * second} {(190-s)*1000}" for s in range(11, 181, 10)]
+            # Read at 181 s, completed at 182 s. The projected expiry
+            # moves from 190 to 191 s without a new grant.
+            samples.append(f"{182 * second} 9000")
+            expiry = grant_ms + 180000
+            for ms in range(grant_ms, expiry, 10000):
+                completed = ms + (delay_ms if ms == grant_ms + 10000 else 0)
+                samples.append(f"{completed * 10**6} {expiry - ms}")
+            samples.append(f"{expiry * 10**6} deleted")
+            return trial.verify_leases(samples, times, expiry * 10**6, first_positive=11 * second)
+
+        self.assertEqual(replay(191250)["renewals"], 1)
+        # A later countdown can also move the inferred grant outside the allowance.
+        for grant_ms, delay in ((191251, 0), (192000, 0), (191250, 1)):
+            with self.subTest(grant_ms=grant_ms, delay=delay), self.assertRaisesRegex(
+                    ValueError, "renewal after observed expiry"):
+                replay(grant_ms, delay)
 
     def test_late_grants(self):
         times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]

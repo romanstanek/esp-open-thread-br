@@ -92,6 +92,10 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             first = earliest = deadline = expiry
         elif expiry > deadline + tolerance:
             require(stamp <= deadline + tolerance, "renewal after observed expiry")
+            # A slow final command can move the projected expiry later.
+            # Bound the next grant's start by the earliest projection,
+            # even when the new countdown is first sampled later.
+            prior_expiry = earliest
             require(duration > remaining and expiry >= last_live + 180 * SECOND - tolerance,
                     "renewal inconsistent with a new 180-second grant")
             renewals += 1
@@ -101,7 +105,9 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
         else:
             earliest, deadline = min(earliest, expiry), max(deadline, expiry)
             require(deadline - earliest <= tolerance, "inconsistent lease countdown")
-        if not renewals and first_positive is not None:
+        if renewals:
+            require(deadline - 180 * SECOND <= prior_expiry + tolerance, "renewal after observed expiry")
+        elif first_positive is not None:
             # Every sample of the original grant constrains its possible
             # start and expiry, even when the countdown is consistent.
             require(deadline - 180 * SECOND - tolerance <= first_positive < earliest,
@@ -133,7 +139,8 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             "goodbye_minus_estimated_expiry_ms": (goodbye - deadline) / 10**6}
 
 
-def verify(frames, times, router, browser, address, *, native_startup=False, leases=None, studio_ttl=None):
+def verify(frames, times, router, browser, address, *, native_startup=False, leases=None, studio_ttl=None,
+           local_edit=False):
     require(len(times) == len(PHASES), "missing trial markers")
     require(router != browser and router.is_link_local and browser.is_link_local,
             "need distinct link-local router and browser")
@@ -148,6 +155,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     bench_until = {}
     bench_live = False
     first_replacement = {}
+    last_old_refresh = None
     paired_updates = []
     update_answer = set()
     # Only the native runner marks the actual start call and guarantees a
@@ -168,6 +176,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                     and stamp + 2 * SECOND <= times[6]):
                 probes[phase] = stamp
             if phase in LIVE:
+                if phase == "update":
+                    require(stamp != last_old_refresh, "update: stale record tied with probe")
                 if phase == "on" and first_browse is None:
                     first_browse = stamp
                 # Keep unanswered probes too. A later success cannot cover
@@ -191,7 +201,17 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             # A replacement may withdraw the old value and announce a new
             # one together. For identical data, capture order cannot settle
             # conflicting lifetimes at the same timestamp.
-            if wanted.get(key) == value:
+            # A physical edit starts with a local clear. Until the SRP
+            # update arrives the server can still advertise the old data.
+            refresh = (local_edit and phase == "update" and kind in (SRV, TXT)
+                       and ttl and entries[1].get(key) == value)
+            if refresh:
+                require(not first_replacement and phase not in probes,
+                        "update: stale record after replacement or probe")
+                last_old_refresh = stamp
+            elif phase == "update" and ttl and kind in (SRV, TXT):
+                require(last_old_refresh != stamp, "update: stale record tied with replacement")
+            if refresh or wanted.get(key) == value:
                 previous = last_record.get(key)
                 require(not previous or previous[0] != stamp or previous[1] == ttl,
                         f"{phase}: conflicting lifetimes at the same timestamp")
@@ -214,13 +234,13 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 expires = max(expires, stamp + ttl * SECOND)
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
-            require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
+            require(refresh or (key in wanted and value == wanted[key]), f"{phase}: stale or unexpected record")
             # The pinned multicast responder uses the registered service
             # TTL, not the remaining lease. The unchanged host can retain
             # its earlier AAAA registration across the service rename.
             if studio_ttl is not None and version == 3 and kind in (PTR, SRV, TXT):
                 require(ttl == studio_ttl, "studio service TTL differs from server grant")
-            if phase == "update" and kind in (SRV, TXT):
+            if phase == "update" and kind in (SRV, TXT) and not refresh:
                 # Any of the packets in the first capture tick could have
                 # arrived first. A later refresh need not repeat the flush.
                 if first_replacement.setdefault(kind, stamp) == stamp:
@@ -337,7 +357,8 @@ def verify_capture(stream, times, router, browser, address, *, leases=None, stud
     """Bind link-local evidence to one captured Ethernet segment."""
     from mdns_pcap import packets
     check_link(stream, (router, browser))
-    return verify(packets(stream), times, router, browser, address, leases=leases, studio_ttl=studio_ttl)
+    return verify(packets(stream), times, router, browser, address, leases=leases, studio_ttl=studio_ttl,
+                  local_edit=True)
 
 
 def main():

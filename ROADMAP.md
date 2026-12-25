@@ -307,8 +307,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 25 minutes, 546 health samples covered
-21,799 of 21,800 wired replies and 10,899 of 10,900 mesh replies.
+zero-loss check. After 45 hours 40 minutes, 549 health samples covered
+21,919 of 21,920 wired replies and 10,959 of 10,960 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -1039,6 +1039,23 @@ passed recheck after compiler cleanup. The fleet report SHA-256 is
 `ca226f5bde0df1bc702df9029455d5df990795e052cfce45ee2a289eb9444b12`.
 The endurance bench still runs the earlier firmware. These simulations
 do not count toward physical acceptance.
+
+### Discovery preparation on 25 December
+
+The retained `b42886d` fleet passed all 48 simulated split queries
+with the extra Waveshare check before lamp removal. A simulated reboot
+after the final client read stopped removal and both gateways closed
+their sockets. Two slow console reads of 2.1 seconds each failed the
+four-second deadline for opening, release and cleanup. Separate
+[Nexus split trials](docs/srp.md) across 100 seeds completed browsing
+in 36–120 ms after restart and 20–120 ms after withdrawal and expiry.
+
+In 100 native [lifecycle replays](docs/discovery-trial.md#check-the-ethernet-capture)
+a synthetic old announcement one nanosecond before replacement left
+the measured update time unchanged. Tied and later copies failed.
+Median first update visibility rose from 263.5 ms to 15,070.5 ms when
+all three unsolicited announcements were omitted. These are simulated
+capture times. Physical publication, renewal and expiry remain open.
 
 ### Next physical evidence
 

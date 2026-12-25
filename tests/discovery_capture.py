@@ -80,6 +80,25 @@ def loss_delays(times, frames, peer):
     return delays
 
 
+def local_edit_boundary(times, frames, peer):
+    """Replay a captured old announcement on both sides of the first update."""
+    check = unittest.TestCase()
+    old = next(payload for t, src, _, payload in frames if times[1] <= t < times[2] and src == ROUTER
+               and {SRV, TXT} <= {k for _, k, ttl, _ in records(payload) if ttl})
+    first = next(t for t, src, _, payload in frames if times[2] < t < times[3] and src == ROUTER
+                 and any(ttl and k in (SRV, TXT) for _, k, ttl, _ in records(payload)))
+
+    def replay(stamp):
+        changed = sorted(frames + [(stamp, ROUTER, GROUP, old)], key=lambda item: item[0])
+        return verify(packets(BytesIO(capture(changed))), times, ROUTER, BROWSER, peer, local_edit=True)
+
+    original = verify(frames, times, ROUTER, BROWSER, peer)
+    check.assertEqual(replay(first - 1)["update_wire"], original["update_wire"])
+    for stamp in (first, first + 1):
+        with check.assertRaisesRegex(ValueError, "stale"):
+            replay(stamp)
+
+
 def publication_boundary(times, frames, peer, leases):
     check = unittest.TestCase()
     # Drop the unsolicited rename traffic and delay the first browse
@@ -119,14 +138,19 @@ def sweep(build):
                 subprocess.run([build / "openbr-native-mdns", "--trial"], stdout=log, check=True, timeout=30)
             trial = load(path)
             rows.append(loss_delays(*trial))
+            local_edit_boundary(*trial)
             publication_boundary(*trial, load_leases(path))
     for lost, delays in enumerate(zip(*rows)):
         print(f"lost={lost} first update ms min={min(delays)} median={statistics.median(delays)} max={max(delays)}")
+    print("PASS  100 simulated edits with an old announcement before, tied with and after replacement")
     print("PASS  100 simulated rename trials at the 12-second publication boundary")
     print("PASS  100 simulated service updates with 0 to 3 missing announcements")
 
 
 class Trial(unittest.TestCase):
+    def test_local_edit_boundary(self):
+        local_edit_boundary(times, frames, peer)
+
     def test_first_ethernet_publication_after_lost_announcements(self):
         publication_boundary(times, frames, peer, leases)
 
