@@ -91,6 +91,8 @@ if [[ $radio == ON ]]; then
     python3 tests/cable_takeover.py "$build"
     python3 tests/stop_path.py "$build"
     python3 tests/first_rio.py "$build"
+    python3 tests/rio_retire.py "$build"
+    python3 tests/rio_retire_negative.py "$build"
     python3 tests/stop_controls.py "$build"
     python3 tests/stop_wire.py "$build"
     python3 tests/renumber_restore_packets.py

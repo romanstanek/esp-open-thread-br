@@ -131,6 +131,14 @@ This advanced all 300 simulated first advertisements. [Fault trials](FAILOVER-PL
 covered shutdown, prefix replacement and send failures. Physical
 timing remains open.
 
+In [paired simulated withdrawals](FAILOVER-PLAN.md#retiring-the-survivor-after-the-first-returning-advertisement),
+waiting at equal preference lost 287 of 128,000 probes. Lowering the
+survivor's preference before the same stops delivered all 128,000.
+With [only the Thread route lowered](FAILOVER-PLAN.md#separating-the-two-preference-changes),
+all 32,000 control probes returned. Lowering only the Ethernet RIO lost
+138. The wired path into the returning gateway was fixed. Physical
+two-peer overlap and host route selection still need verification.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from

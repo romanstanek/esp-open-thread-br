@@ -115,6 +115,8 @@ struct Trial
         }
     }
 
+    Node *retired = nullptr;
+
     // Optional history for the timed monitor. Keep delayed packets bound
     // to the original peer, payload and send time across later slots.
     std::vector<Trial> *history = nullptr;
@@ -171,7 +173,7 @@ struct Trial
             if (t.delivered) t.Tap(path.node.GetId(), t.lan.GetId(), out, t.bytes);
             else
             {
-                VerifyOrQuit(t.stopped && &path.node == &t.old);
+                VerifyOrQuit(t.retired ? &path.node == t.retired : (t.stopped && &path.node == &t.old));
                 printf("rejected after_us=%llu\n", static_cast<unsigned long long>(Core::Get().GetNowMicro64() - t.stoppedUs));
             }
         }
@@ -316,6 +318,7 @@ extern "C" bool lab_initial_ra_ready(otInstance *ot)
     return initialRa.installed && !stale;
 }
 
+#include "rio_retire.hpp"
 #include "first_rio.hpp"
 
 int main(int argc, char **argv)
@@ -323,9 +326,14 @@ int main(int argc, char **argv)
 #if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
     if (argc == 5 && !strcmp(argv[1], "--mesh-load")) return MeshLoad(argv[2], argv[3], argv[4]);
 #endif
-    bool firstRio = argc == 3 && !strcmp(argv[1], "--first-rio");
+    const bool inverted = argc >= 3 && !strcmp(argv[1], "--rio-leader");
+    const bool retirement = argc >= 3 && !strncmp(argv[2], "retire-", 7) &&
+                            (inverted || !strcmp(argv[1], "--first-rio"));
+    bool firstRio = retirement || (argc == 3 && !strcmp(argv[1], "--first-rio"));
+    VerifyOrQuit(!inverted || retirement);
     bool mtu = argc >= 3 && !strcmp(argv[argc - 1], "--mtu");
     if (mtu) --argc;
+    if (retirement) VerifyOrQuit(argc == 3);
     bool after = argc == 4 && !strcmp(argv[2], "--after");
     unsigned delay = 0;
     if (after)
@@ -360,13 +368,15 @@ int main(int argc, char **argv)
     Core sim;
     Node &b = sim.CreateNode(), &a = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
     sim.AdvanceTime(0);
-    b.Form();
+    auto &leader = inverted ? a : b;
+    auto &router = inverted ? b : a;
+    leader.Form();
     sim.AdvanceTime(13000);
-    a.Join(b);
-    peer.Join(b);
+    router.Join(leader);
+    peer.Join(leader);
     sim.AdvanceTime(200000);
     auto *old = &a.GetInstance(), *live = &b.GetInstance();
-    VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
+    VerifyOrQuit(router.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
     Trial t(a, b, peer, lan);
     if (mtu) t.bytes = 1280;
     sim.SetInfraIfImpairmentHook(Trial::Observe, &t);

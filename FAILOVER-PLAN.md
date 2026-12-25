@@ -4706,6 +4706,81 @@ These candidate images were not flashed during the running soak.
 | mp10 | `5918a91c17e402aa9ef88725325f7841e482a3373a766b4145040e3c2fd44d3f` |
 | p4 | `189c008b2fb749ecb0231f83d59c836974872a769bed240ae6767d1de910e8fc` |
 
+### Retiring the survivor after the first returning advertisement
+
+Run `python3 tests/rio_retire.py build-ot-radio --sweep` with the radio
+Nexus stop-path target. The default set covers keeping B, immediate
+withdrawal and paired one- and five-second stops. The sweep adds six
+pairs per packet size around the fifth probe and the single-setting
+controls below. Each of 100 seeds runs
+with both network formation orders and both packet sizes. A restarts
+after 4.5 seconds down, with the installation notification above and
+no extra address validation delay. B still owns the peer's selected
+return path one millisecond after A's first positive RIO. At that
+instant the modeled wired host starts 40 echoes through A, 250 ms apart.
+
+For each nonzero stop time, either leave both gateways at medium
+preference or lower B's route and RIO preferences at the first send.
+Check both route preferences at the peer before stopping B's forwarding
+and border routing. Both radios stay attached. Compare startup frames
+and all request bytes and timestamps to the same seed with B retained.
+For unchanged preference also compare peer observations and LAN replies
+strictly before the stop. A missing reply requires a matching forwarding
+rejection at B. A different gateway from the peer's initial lookup can
+still deliver the packet. Tap order resolves equal timestamps, including
+the successful 1,280-byte B reply immediately before its zero RIO in
+A-formed seed 68 at 1,040 ms.
+
+| Simulated policy | Runs | Requests | Rejected at B |
+| --- | ---: | ---: | ---: |
+| Keep B | 400 | 16,000 | 0 |
+| Stop B at first send | 400 | 16,000 | 6 |
+| Wait at medium preference | 3,200 | 128,000 | 287 |
+| Lower B before the same stops | 3,200 | 128,000 | 0 |
+
+All 293 rejections occurred in A-formed trials, one per affected run.
+Formation order also changes router IDs. The comparison between
+policies holds formation order fixed. Counts below are per 100
+A-formed runs at medium preference, measured from the first send.
+
+| Datagram bytes | Stop times (ms) | Rejections in order |
+| --- | --- | --- |
+| 56 | 0, 996, 998, 1000, 1001, 1002, 1004, 1008, 5000 | 6, 0, 8, 71, 65, 50, 2, 0, 57 |
+| 1280 | 0, 1000, 1010, 1015, 1020, 1025, 1030, 1040, 5000 | 0, 0, 0, 0, 2, 13, 19, 0, 0 |
+
+With B lowered, a probe sent by 250 ms always returned via A.
+In all stop trials, from the seventh 1 ms sample after stop through
+the end at 11 seconds, the peer saw only A publishing the shared OMR
+and covering route, selected A and retained its preferred SLAAC address.
+This measures one peer with fixed ingress and a modeled worker. Keep
+the physical two-peer overlap guard. The experiment cannot establish
+host route selection or a safe withdrawal delay on hardware.
+
+#### Separating the two preference changes
+
+At 1,000 ms for short probes, 1,030 ms for full-size probes and
+5,000 ms for both, the sweep also runs each override alone. These
+1,600 additional trials use the same seeds as the comparisons above.
+The table includes the corresponding subset of the original trials.
+
+| B preference lowered | Rejections / 32,000 requests | Runs with a positive low RIO before stop / 800 |
+| --- | ---: | ---: |
+| Neither | 147 | 0 |
+| Thread route only | 0 | 0 |
+| Ethernet RIO only | 138 | 432 |
+| Both | 0 | 432 |
+
+The peer's covering Thread route was checked independently of B's
+configured RIO preference and the actual matching /64 in its LAN
+advertisements. In each group with the RIO override, only 32 of 400
+short-delay trials emitted a positive low RIO before shutdown. All
+400 five-second trials did. Even then, lowering only the RIO lost
+60 short probes. With fixed ingress through A, lowering the Thread
+route alone sufficed for these returns. Scheduling an advertisement
+can change random timing, so the small difference between 147 and
+138 losses does not show host steering. The physical test still needs
+both directions observed before shutdown.
+
 ### Failure to enqueue the first advertisement
 
 On 24 December three more cases in `tests/first_rio.py build-ot-radio`

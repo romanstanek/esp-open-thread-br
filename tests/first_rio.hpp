@@ -52,9 +52,10 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     const bool lost = !strcmp(arm, "gate-lost") || !strcmp(arm, "gate-notify-lost");
     const bool inject = cancel || lost || !strcmp(arm, "gate-fail") || !strcmp(arm, "gate-notify-fail");
     const bool lose = drop || lost;
-    const bool notify = !strncmp(arm, "gate-notify", 11);
+    const bool retire = !strncmp(arm, "retire-", 7);
+    const bool notify = retire || !strncmp(arm, "gate-notify", 11);
     const bool sample = notify || !strncmp(arm, "gate-wake", 9);
-    const char *validation = sample ? arm + (notify ? 11 : 9) : "";
+    const char *validation = sample && !retire ? arm + (notify ? 11 : 9) : "";
     if (sample && !stop && !replace && !inject && !drop) VerifyOrQuit(!*validation || !strcmp(validation, "-dad") || !strcmp(validation, "-slow"));
     const bool gated = sample || inject || drop || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
     const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad") || !strcmp(validation, "-dad")) ? 1000 :
@@ -224,6 +225,14 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
                     }
                 }
             }
+        }
+        if (retire && advertised && ms == advertised + 1)
+        {
+            VerifyOrQuit(initialRa.blocked && initialRa.allowed == advertised && initialRa.onWire);
+            RioRetire flow{a};
+            flow.Run(sim, b, arm + 7, start, installed, advertised);
+            initialRa = {};
+            return;
         }
         if (!t.sentAt && advertised && ms >= advertised + (delayed ? 250 : 1) && (!wait || installed))
         {
