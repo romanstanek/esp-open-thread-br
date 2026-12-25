@@ -212,17 +212,30 @@ for variant in stock split; do
     done
     echo "$marker (100 seeds)"
 done
-mkdir -p "$build/split-bounded"
-for seed in {1..100}; do
-    log="$build/split-bounded/$seed.log"
-    if ! OT_NEXUS_SEED="$seed" "$build/openbr-srp-split" --bounded-lease >"$log" 2>&1 ||
-       ! grep -Fxq 'PASS  split renewal and sustained absence after explicit lamp removal' "$log"; then
-        echo "Bounded split lease failure with OT_NEXUS_SEED=$seed" >&2
-        tail -10 "$log" >&2
-        exit 1
+for variant in bounded takeover expiry; do
+    directory="$build/split-$variant"
+    mkdir -p "$directory"
+    if [[ "$variant" == bounded ]]; then
+        option=--bounded-lease
+        marker='PASS  split renewal and sustained absence after explicit lamp removal'
+    elif [[ "$variant" == takeover ]]; then
+        option=--split-takeover
+        marker='PASS  lamp joins desk on survivor and withdraws independently after gateway return'
+    else
+        option=--takeover-expiry
+        marker='PASS  silent lamp expires on survivor while desk renews after gateway return'
     fi
+    for seed in {1..100}; do
+        log="$directory/$seed.log"
+        if ! OT_NEXUS_SEED="$seed" "$build/openbr-srp-split" "$option" >"$log" 2>&1 ||
+           ! grep -Fxq "$marker" "$log"; then
+            echo "Split $variant failure with OT_NEXUS_SEED=$seed" >&2
+            tail -10 "$log" >&2
+            exit 1
+        fi
+    done
+    echo "$marker (100 seeds)"
 done
-echo "PASS  split renewal and sustained absence after explicit lamp removal (100 seeds)"
 python3 tests/split_expiry.py "$build"
 python3 tests/split_capture.py "$build"
 exit

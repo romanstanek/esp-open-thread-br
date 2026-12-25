@@ -393,12 +393,22 @@ seconds. Losing all three left at least one record cached for up to
 180 seconds. Hardware captures should distinguish service records
 from a remaining host address.
 
+The [occupied survivor simulation](docs/srp.md#move-a-registration-to-an-occupied-survivor)
+passed both explicit withdrawal and silent expiry across 100 seeds on
+each of two Nexus profiles. The client selected the survivor within
+500 ms. Registration took up to 13.5 seconds even though the warm
+browser retained the service. The [follow replay](docs/follow-trial.md)
+can now require uninterrupted replacement record lifetimes through
+the final console response. Physical discovery remains open.
+
 The [23–25 December physical soak](docs/health.md#physical-soak-closure-on-25-december)
 finished with 577 polls and all 5,760 rounds. It failed qualification.
 The baseline boards delivered 23,039 of 23,040 wired replies and
 11,519 of 11,520 mesh replies. The P4 recorded 172,799 seconds of
 uptime, one second short of the required span. No retry or seven-day
-stage started.
+stage started. The [interrupted second observer](docs/health.md#compare-overlapping-route-observers)
+matched all 40 route notifications in its overlap with the first. It
+covered only the last 20 rounds and neither loss.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one

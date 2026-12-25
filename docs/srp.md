@@ -1210,6 +1210,49 @@ be positive and no greater than 180 seconds. This simulation checks the
 SDK's lease and discovery behavior. The physical trial separately needs
 timestamps, all four record types on the wire and the four console logs.
 
+### Move a registration to an occupied survivor
+
+Run `tools/test-return-path.sh` for the TREL-enabled Nexus profile or
+add `--radio-only`. To repeat one trial after building, run
+
+```sh
+OT_NEXUS_SEED=1 build-ot-radio/openbr-srp-split --split-takeover
+OT_NEXUS_SEED=1 build-ot-radio/openbr-srp-split --takeover-expiry
+```
+
+The `lamp` client auto-selects the right server before the left server
+starts. The `desk` client pins its registration to the left. Stop mDNS
+and SRP on the right while leaving Thread attached. Sample the selected
+server and both registrations every 100 ms. Completion requires a
+registered client and two distinct live hosts on the left.
+
+| Nexus profile | Selection, ms | Registration, ms | Residual lease at silent stop, ms |
+| --- | ---: | ---: | ---: |
+| Radio only | 100 / 200 / 500 | 1100 / 6300 / 11000 | 159051 / 159304 / 159642 |
+| TREL enabled | 100 / 200 / 500 | 900 / 7400 / 13500 | 159009 / 159337.5 / 159610 |
+
+Values give minimum, median and maximum across seeds 1–100. Each mode
+uses the same takeover for a given seed. The warm LAN browser never
+lost the lamp PTR during takeover. A new LAN browser found both names
+within its five-second observation while the right publisher was off.
+After restart both Thread responders returned both instances, their
+shared and desk-only subtypes as applicable, and the expected ports,
+TXT and addresses. Both registrations stayed on the left.
+
+In `--split-takeover` lamp explicitly removes its host. In
+`--takeover-expiry` it stops renewing without sending a deletion. In
+all 200 silent stops the server dropped lamp at the remaining lease
+deadline and both LAN browsers removed its PTR in the same simulated
+millisecond. Thread browses sent two seconds later showed only desk.
+Desk kept renewing through another 180 seconds. In both modes a direct
+lamp query received a response without service information from each
+gateway. A timeout fails this check.
+
+All 400 trials used simulated service shutdown and return. Warm cache
+visibility cannot establish continuous application delivery. Physical
+power loss, live LAN capture and independent client traffic still need
+separate trials.
+
 ### Replay native mDNS through the split capture checker
 
 Run `python3 tests/split_capture.py build-ot-radio --seeds 100` and
