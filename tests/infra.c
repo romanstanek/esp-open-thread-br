@@ -29,6 +29,7 @@ static otError infra_publish(otInstance *ot) { return publish_manual(ot, NULL); 
 bool fail_task_create;
 static struct netif net;
 static uint32_t manager_index;
+static bool infra_running;
 static bool locked, enabled, neighbor, mesh_added, route_added, fail_route, stale;
 static unsigned token, handled, delivered, retries, registrations, downs;
 static int64_t now;
@@ -227,7 +228,7 @@ static bool defer_observation;
 static unsigned wakeups;
 #endif
 static unsigned fail_lock_in;
-static bool detach_in_prepare;
+static bool detach_in_prepare, rebind_in_prepare, renumber_in_prepare, up_in_prepare;
 bool esp_openthread_lock_acquire(unsigned timeout)
 {
     assert(!locked);
@@ -323,6 +324,18 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(lab_auto_ready() && !initial_ra_ready());
     }
 #endif
+    if (fn == prepare && up_in_prepare) {
+        up_in_prepare = false;
+        infra_running = true;
+    }
+    if (fn == prepare && rebind_in_prepare) {
+        rebind_in_prepare = false;
+        manager_index++;
+    }
+    if (fn == prepare && renumber_in_prepare) {
+        renumber_in_prepare = false;
+        net.num++;
+    }
     if (fn == prepare && detach_in_prepare) {
         detach_in_prepare = false;
         role = OT_DEVICE_ROLE_DETACHED;
@@ -537,12 +550,21 @@ otError otBorderRouterRegister(otInstance *ot)
     return fail_register ? OT_ERROR_FAILED : OT_ERROR_NONE;
 }
 otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return state; }
+otError otBorderRoutingGetInfraIfInfo(otInstance *ot, uint32_t *idx, bool *running)
+{
+    assert(locked && idx);
+    if (state == OT_BORDER_ROUTING_STATE_UNINITIALIZED) return OT_ERROR_INVALID_STATE;
+    *idx = manager_index;
+    if (running) *running = infra_running;
+    return OT_ERROR_NONE;
+}
 otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 {
 #ifdef LAB_SRP_MDNS
     if (fail_init) return OT_ERROR_FAILED;
 #endif
     manager_index = idx;
+    infra_running = up;
     state = OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
 }
@@ -601,6 +623,7 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
 otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
 {
     assert(locked);
+    if (idx != manager_index) return OT_ERROR_INVALID_ARGS;
     if (!up && fail_down) return OT_ERROR_FAILED;
     if (up && fail_state) return OT_ERROR_FAILED;
     if (up && disconnect_during_up) {
@@ -618,6 +641,7 @@ otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
         discovery_up = up;
     }
 #endif
+    infra_running = up;
     if (!up) downs++;
     return OT_ERROR_NONE;
 }
@@ -1695,8 +1719,35 @@ static void auto_tests(void)
         assert(!lose_instance_in && !locked && !armed && !enabled && !infra_configured());
     }
     puts("PASS  automatic routing stays disabled at every startup lock failure");
+    // A disabled manager can be rebound independently of the cached LAN
+    // index, including between a failed restore and the next attempt.
+    assert(index_lan == netif_get_index(&net));
+    manager_index++;
+    assert(infra_start_with(start, reject_restore, NULL) == OT_ERROR_INVALID_STATE);
+    assert(manager_index == index_lan && !enabled && !armed);
+    rebind_in_prepare = true;
+    assert(infra_start(start) == OT_ERROR_INVALID_STATE);
+    assert(!rebind_in_prepare && !enabled && !armed);
+    up_in_prepare = true;
+    assert(infra_start(start) == OT_ERROR_INVALID_STATE);
+    assert(!up_in_prepare && infra_running && !enabled && !armed);
+    renumber_in_prepare = true;
+    assert(infra_start(start) == OT_ERROR_INVALID_STATE);
+    assert(!renumber_in_prepare && !enabled && !armed);
+    net.num--;
+    fail_down = true;
+    assert(infra_start(start) == OT_ERROR_FAILED);
+    fail_down = false;
+    assert(!enabled && !armed && !locked && !infra_configured());
+    puts("PASS  startup rechecks Ethernet and OpenThread interface binding before activation");
     net.num++; // Ethernet stopped after failed restore, then restarted.
     assert(manager_index != netif_get_index(&net));
+#ifdef LAB_SRP_MDNS
+    fail_init = true;
+    assert(infra_start(start) == OT_ERROR_FAILED);
+    assert(index_lan == manager_index && !armed && !enabled);
+    fail_init = false;
+#endif
     boot_dataset = dataset;
     restore_state = WAITING;
     detach_in_prepare = true;

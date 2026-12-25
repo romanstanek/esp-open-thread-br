@@ -1769,12 +1769,18 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     partition = (struct lab_partition){0};
     // A cancelled restore stops Ethernet. lwIP may assign another index
     // on the next start, even though the netif object is unchanged.
-    if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED ||
-        index_lan != netif_get_index(lan)) {
-        index_lan = netif_get_index(lan);
-        err = otBorderRoutingInit(ot, index_lan, false);
-    } else {
-        stop_manager(ot);
+    // The disabled manager also serves manual discovery and may have
+    // been rebound since the last automatic session.
+    uint32_t index = netif_get_index(lan), actual;
+    if (!index) {
+        err = OT_ERROR_INVALID_STATE;
+    } else if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED ||
+               index_lan != index || otBorderRoutingGetInfraIfInfo(ot, &actual, NULL) != OT_ERROR_NONE ||
+               actual != index) {
+        err = otBorderRoutingInit(ot, index, false);
+        if (err == OT_ERROR_NONE) index_lan = index;
+    } else if (!stop_manager(ot)) {
+        err = OT_ERROR_FAILED;
     }
     esp_openthread_lock_release();
     if (err != OT_ERROR_NONE) return err;
@@ -1787,12 +1793,18 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     // The pinned manager caches the local prefix while disabled. Reusing
     // the same interface index does not force it to recompute that prefix.
     otIp6Prefix local;
-    if (ot != esp_openthread_get_instance() || strcmp(otThreadGetNetworkName(ot), LAB_NAME) ||
-        !same_active_dataset(ot, &dataset) ||
-        memcmp(&identity, otThreadGetExtendedPanId(ot), sizeof(identity)) ||
-        (infra_configured() && memcmp(&bound, &identity, sizeof(identity))) ||
-        otBorderRoutingGetOnLinkPrefix(ot, &local) != OT_ERROR_NONE || local.mLength != 64 ||
-        !lab_local_prefix_matches(local.mPrefix.mFields.m8, identity.m8)) {
+    bool running;
+    if (ot != esp_openthread_get_instance() || index_lan != index || index != netif_get_index(lan) ||
+        otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
+        otBorderRoutingGetInfraIfInfo(ot, &actual, &running) != OT_ERROR_NONE || actual != index || running) {
+        puts("Ethernet or OpenThread interface changed during startup.");
+        err = OT_ERROR_INVALID_STATE;
+    } else if (strcmp(otThreadGetNetworkName(ot), LAB_NAME) ||
+               !same_active_dataset(ot, &dataset) ||
+               memcmp(&identity, otThreadGetExtendedPanId(ot), sizeof(identity)) ||
+               (infra_configured() && memcmp(&bound, &identity, sizeof(identity))) ||
+               otBorderRoutingGetOnLinkPrefix(ot, &local) != OT_ERROR_NONE || local.mLength != 64 ||
+               !lab_local_prefix_matches(local.mPrefix.mFields.m8, identity.m8)) {
         puts("Routing identity changed or prefix stale. Verify the dataset and reboot before activation.");
         err = OT_ERROR_INVALID_STATE;
     } else if (!startup_role(ot, wait_for_role)) {

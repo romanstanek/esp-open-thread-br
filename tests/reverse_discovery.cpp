@@ -415,6 +415,30 @@ int main(int argc, char **argv)
     VerifyOrQuit(AsCoreType(&sBrowseInfo.mServiceInfo.mHostAddress).IsUnspecified());
     VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_DISABLED);
 
+    // A disabled manager can still have a running infrastructure link.
+    // A cached index from before the discovery switch cannot stop it.
+    uint32_t boundIndex;
+    bool running;
+    VerifyOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, false) == OT_ERROR_INVALID_ARGS);
+    SuccessOrQuit(otBorderRoutingGetInfraIfInfo(sInstance, &boundIndex, &running));
+    VerifyOrQuit(boundIndex == kOtherIf && running);
+    SuccessOrQuit(otBorderRoutingInit(sInstance, kInfraIfIndex, false));
+    SuccessOrQuit(otBorderRoutingGetInfraIfInfo(sInstance, &boundIndex, &running));
+    VerifyOrQuit(boundIndex == kInfraIfIndex && !running);
+    VerifyOrQuit(otPlatInfraIfStateChanged(sInstance, kOtherIf, true) == OT_ERROR_INVALID_ARGS);
+    AdvanceTime(10);
+    Browse(client);
+    CheckPartialAnswer(0);
+    VerifyOrQuit(Calls(0, 0, 0, 0, 0, 0, 0, 0));
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, true));
+    AdvanceTime(10);
+    Browse(client);
+    VerifyOrQuit(Calls(1, 0, 0, 0, 0, 0, 0, 0) && sStartIf == kInfraIfIndex);
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, false));
+    AdvanceTime(10);
+    VerifyOrQuit(Calls(1, 1, 0, 0, 0, 0, 0, 0) && sStopIf == kInfraIfIndex);
+    puts("PASS  disabled routing manager rejects stale interface events and resumes discovery on rebind");
+
     FinalizeTest();
     VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
     puts("PASS  simulated reverse discovery drops stale results across removal and interface changes");

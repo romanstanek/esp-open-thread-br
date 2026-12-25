@@ -350,10 +350,33 @@ static void radio_negative(const char *scenario)
     radio_init();
     disconnect();
     lab_usb_owner(&instance);
-    if (!strcmp(scenario, "unplug")) {
+    if (!strcmp(scenario, "unplug") || !strcmp(scenario, "query")) {
+        // A second disconnect invalidates both successful and failed replies.
+        // The next owner tick must reopen before another power query.
+        if (setjmp(parked)) assert(false);
+        query_error = !strcmp(scenario, "unplug");
         seen = lose_query = true;
         lab_usb_owner(&instance);
-        assert(!lab_usb_available() && !usb_confirmations && probes == 1);
+        assert(usb_rcp_get_link_state().fault && usb_quarantined && !usb_confirmations && probes == 1);
+        lose_query = false;
+        lab_usb_owner(&instance);
+        assert(s_stats.recoveries == 2 && !seen && !lab_usb_available() && probes == 1);
+    }
+    if (!strcmp(scenario, "unplug")) {
+        // A nested recovery has already reopened CDC when the superseded
+        // transaction returns an error. Only its attempt number is stale.
+        seen = nested = true;
+        lab_usb_owner(&instance);
+        assert(s_stats.recoveries == 3 && usb_rcp_get_link_state().ready && !seen);
+        assert(usb_quarantined && !s_stats.halted && !usb_confirmations && probes == 2);
+        nested = false;
+        query_error = 0;
+        lab_usb_owner(&instance);
+        assert(!lab_usb_available() && probes == 2);
+        seen = true;
+        lab_usb_owner(&instance);
+        assert(lab_usb_available() && usb_confirmations == 1 && probes == 3);
+        puts("PASS  superseded USB power queries require a fresh notice and confirmation");
         return;
     }
     if (!strcmp(scenario, "silent")) {
@@ -364,7 +387,7 @@ static void radio_negative(const char *scenario)
     } else {
         assert(!strcmp(scenario, "query"));
         seen = true;
-        query_error = 1;
+        query_error = 1; // The same error on a live attempt must park.
     }
     if (!setjmp(parked)) {
         lab_usb_owner(&instance);

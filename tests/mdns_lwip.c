@@ -1776,7 +1776,7 @@ static void test_address_recovery(void)
 // Capture below ethip6_output so an unresolved destination exercises lwIP's
 // real ND6 queue, including its replay after the UDP PCB has been removed.
 static uint8_t browser_mac[6] = {2, 0, 0, 0, 0, 0x99};
-static unsigned solicitations, replies, reply_size;
+static unsigned solicitations, replies, reply_size, wire_probes;
 static err_t ethernet_capture(struct netif *n, struct pbuf *p)
 {
     uint8_t frame[1500];
@@ -1788,6 +1788,12 @@ static err_t ethernet_capture(struct netif *n, struct pbuf *p)
         solicitations++;
     if (ip[6] == 17) {
         assert(!memcmp(ip + 8, lan_ll, 16));
+        if (!memcmp(ip + 24, group, 16)) {
+            assert(p->tot_len == 62 + 100 && ip[7] == 255 && lab_mdns_probe(ip + 48));
+            assert((ip[40] << 8 | ip[41]) == LAB_MDNS_PORT && (ip[42] << 8 | ip[43]) == LAB_MDNS_PORT);
+            wire_probes++;
+            return ERR_OK;
+        }
         assert(!memcmp(frame, browser_mac, 6) && !memcmp(ip + 24, peer, 16) && ip[7] == 255);
         assert(p->tot_len >= 62 && (ip[40] << 8 | ip[41]) == LAB_MDNS_PORT &&
                (ip[42] << 8 | ip[43]) == 4000);
@@ -1898,6 +1904,50 @@ static void test_pending_neighbor(void)
         assert(!enabled && !socket_open() && !live);
     }
     puts("PASS  lwIP mDNS bounds unresolved replies and expires them across clock wrap");
+}
+
+static void test_probe_during_resolution(void)
+{
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    for (unsigned count = 7; count <= 8; count++) {
+        nd6_cleanup_netif(&lan);
+        start();
+        settle();
+        unsigned ns = solicitations, sent = replies, probes = wire_probes;
+        unsigned dropped = lab_mdns_lwip_stats().tx_dropped;
+        for (unsigned i = 0; i < count; i++) otPlatMdnsSendUnicast(ot, dns(100 + i), &to);
+        run_tcpip();
+        assert(solicitations == ns + 1 && replies == sent && !mailbox_count);
+        // Queue a retry ahead of any close. An NA now makes every deferred
+        // reply deliverable, unless a missed probe has fenced the session.
+        lab_mdns_lwip_poll(ot);
+        assert(mailbox_count && lab_mdns_lwip_stats().tx_dropped == dropped);
+        otPlatMdnsSendMulticast(ot, probe(), idx());
+        assert(lab_mdns_lwip_stats().tx_dropped == dropped + (count == 8));
+        advertise_browser();
+        settle();
+        if (count == 7) {
+            assert(enabled && socket_open() && member() && replies == sent + 7);
+            assert(wire_probes == probes + 1 && lab_mdns_lwip_stats().tx_dropped == dropped);
+        } else {
+            assert(!enabled && !socket_open() && !member() && lab_mdns_lwip_released());
+            assert(replies == sent && wire_probes == probes && lab_mdns_lwip_stats().tx_dropped == dropped + 9);
+            // All eight slots must be available again, including the one
+            // needed by a fresh conflict probe.
+            start();
+            settle();
+            otPlatMdnsSendMulticast(ot, probe(), idx());
+            for (unsigned i = 0; i < 7; i++) otPlatMdnsSendUnicast(ot, dns(120 + i), &to);
+            settle();
+            assert(enabled && socket_open() && member() && wire_probes == probes + 1);
+            assert(replies == sent + 7 && reply_size == 126 && lab_mdns_lwip_stats().tx_dropped == dropped + 9);
+        }
+        lab_srp_mdns_stop(ot);
+        settle();
+        assert(!enabled && !socket_open() && !member() && !live);
+    }
+    puts("PASS  lwIP mDNS fences a probe blocked by unresolved replies and restores all eight slots");
 }
 
 static void test_neighbor_reply_order(void)
@@ -2101,6 +2151,7 @@ int main(void)
     test_late_neighbor(ethip6_output);
     test_late_neighbor(wrapped_ethernet);
     test_pending_neighbor();
+    test_probe_during_resolution();
     test_neighbor_reply_order();
     test_neighbor_outage();
     test_warm_neighbor_reconnect();

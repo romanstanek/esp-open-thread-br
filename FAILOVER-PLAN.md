@@ -134,6 +134,30 @@ image before depending on live dataset changes.
   with a clear diagnostic until reinitialization. Repeating initialization
   with the same interface index does not rebuild the manager in this SDK.
 
+### Check the Ethernet binding before automatic startup
+
+The disabled routing manager shares OpenThread's infrastructure
+interface with manual discovery. In the pinned OpenThread simulation,
+moving discovery to another interface left that link running even
+though routing was disabled. A down notification for the old index
+returned `OT_ERROR_INVALID_ARGS`. Rebinding to the original interface
+with the link down stopped discovery. Only a matching up notification
+allowed the next browse to start there.
+
+On 25 December a host regression reproduced the stale binding in
+OpenBR. With an unchanged lwIP index, automatic startup trusted its
+cached index and ignored failure to report the old link down.
+Startup now reads OpenThread's actual index, reinitializes a mismatched
+binding and checks shutdown on reuse. After the lwIP callback it
+requires the same Ethernet and OpenThread indices, disabled routing
+and a down infrastructure interface before applying a boot profile.
+The existing dataset, role and local prefix checks still apply.
+
+The host test changed each index separately during preparation and
+also brought the interface up early. All three attempts left routing
+unarmed. A subsequent stable restore succeeded. This exercises host
+and simulated SDK behavior. Physical driver restart timing remains open.
+
 Host tests at `49bea10` change the dataset or extended PAN ID without a
 callback and inject dataset read failures on either side of route
 installation. They also exercise first detection during ND output and
