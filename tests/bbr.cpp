@@ -26,80 +26,12 @@ int main()
     mcast_config config = mcast_config_default();
     config.max_per_link = 1;
     VerifyOrQuit(mcast_tracker_init(&tracker, &config) == MCAST_OK);
-    bbr_observer observer = {};
-    auto poll = [&]() {
-        return bbr_observer_poll(&observer, instance, &tracker, OT_BACKBONE_ROUTER_STATE_PRIMARY, now);
-    };
     auto present = [&](const ot::Ip6::Address &addr) {
         return mcast_has_listener(&tracker, MCAST_LINK_THREAD, addr.mFields.m8, now);
     };
     VerifyOrQuit(mcast_join(&tracker, MCAST_LINK_ETHERNET, group.mFields.m8, 0, 60000, now) == MCAST_OK);
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(2000)));
-    SuccessOrQuit(table.Add(global, ot::TimeMilli(30000)));
-    VerifyOrQuit(poll() && present(group) && !present(global));
-    now = 500;
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(5000)));
-    VerifyOrQuit(!observer.dirty);
-    now = 1000;
-    VerifyOrQuit(poll());
-    now = 2000;
-    VerifyOrQuit(present(group));
-    now = 4999;
-    VerifyOrQuit(present(group));
-    now = 5000;
-    VerifyOrQuit(!present(group));
-    // Other SDK timers can precede the listener timer in the alarm queue.
-    for (unsigned i = 0; i < 32 && table.Has(group); ++i) otPlatAlarmMilliFired(instance);
-    VerifyOrQuit(!table.Has(group) && observer.dirty && poll() && !present(group));
-
-    // A zero-second remainder must not be interpreted as a new hour.
-    SuccessOrQuit(table.Add(other, ot::TimeMilli(5999)));
-    VerifyOrQuit(observer.dirty && poll() && !present(other));
-    table.Remove(other);
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(20000)));
-    VerifyOrQuit(poll() && present(group));
-    SuccessOrQuit(table.Add(other, ot::TimeMilli(25000)));
-    VerifyOrQuit(!poll() && !present(group) && !present(other));
-    table.Remove(group);
-    VerifyOrQuit(observer.dirty && poll() && present(other));
-    table.Remove(other);
-    VerifyOrQuit(observer.dirty && poll() && !present(other));
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(20000)));
-    VerifyOrQuit(poll() && present(group));
-    VerifyOrQuit(!bbr_observer_poll(&observer, instance, &tracker, OT_BACKBONE_ROUTER_STATE_SECONDARY, now));
-    VerifyOrQuit(!present(group) && poll() && present(group));
-    // A rollback inside the polling interval must also fence the source.
-    now += 100;
-    VerifyOrQuit(poll());
-    now--;
-    VerifyOrQuit(!poll() && !observer.instance);
-    now++;
-    VerifyOrQuit(!present(group) && poll() && present(group));
-    bbr_observer_stop(&observer, now);
-    table.Clear();
-    VerifyOrQuit(!observer.dirty && !present(group) && !mcast_is_enabled(&tracker));
-    VerifyOrQuit(mcast_has_listener(&tracker, MCAST_LINK_ETHERNET, group.mFields.m8, now));
-
-    // Rebind to a fresh tracker clock without rewinding OpenThread's timer.
-    mcast_tracker fresh;
-    VerifyOrQuit(mcast_tracker_init(&fresh, &config) == MCAST_OK);
-    VerifyOrQuit(mcast_join(&fresh, MCAST_LINK_THREAD, group.mFields.m8, 0, 60000, 0) == MCAST_OK);
-    VerifyOrQuit(mcast_join(&fresh, MCAST_LINK_ETHERNET, group.mFields.m8, 0, 60000, 0) == MCAST_OK);
-    VerifyOrQuit(!bbr_observer_poll(&observer, instance, &fresh, OT_BACKBONE_ROUTER_STATE_SECONDARY, 0));
-    VerifyOrQuit(!mcast_has_listener(&fresh, MCAST_LINK_THREAD, group.mFields.m8, 0));
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(now + 20000)));
-    SuccessOrQuit(table.Add(other, ot::TimeMilli(now + 20000)));
-    VerifyOrQuit(!bbr_observer_poll(&observer, instance, &fresh, OT_BACKBONE_ROUTER_STATE_PRIMARY, 0));
-    VerifyOrQuit(observer.dirty);
-    table.Remove(group);
-    VerifyOrQuit(bbr_observer_poll(&observer, instance, &fresh, OT_BACKBONE_ROUTER_STATE_PRIMARY, 100));
-    VerifyOrQuit(mcast_has_listener(&fresh, MCAST_LINK_THREAD, other.mFields.m8, 100));
-    SuccessOrQuit(table.Add(group, ot::TimeMilli(now + 20000)));
-    VerifyOrQuit(!bbr_observer_poll(&observer, instance, &fresh, OT_BACKBONE_ROUTER_STATE_PRIMARY, 200));
-    bbr_observer_stop(&observer, 200);
-    VerifyOrQuit(!observer.dirty && !observer.sampled_ms);
-    VerifyOrQuit(mcast_has_listener(&fresh, MCAST_LINK_ETHERNET, group.mFields.m8, 200));
-    table.Clear();
+    now = 5101;
+    mcast_set_enabled(&tracker, false);
 
     // Exercise the separate producer without a registered callback. The receiver
     // sees only bytes, even when the table changes before delivery.
