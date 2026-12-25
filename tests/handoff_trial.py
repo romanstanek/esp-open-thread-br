@@ -74,6 +74,7 @@ class Lab:
         self.t = 0
         self.start = None
         self.selected = "p"
+        self.rio = {}
         self.fault = fault
         self.commands = []
         self.custom = {"p"}
@@ -335,15 +336,20 @@ class Lab:
             self.fleet.low.add(k)
         elif command == "ot br routeprf clear":
             self.fleet.low.discard(k)
+        elif command == "ot br rioprf":
+            return self.rio.get(k, "med") + "\nDone"
         elif command == "ot br rioprf high":
+            self.rio[k] = "high"
             self.selected = k
         elif command == "ot br rioprf low":
+            if self.fault != "ignored-rio" or self.start is None:
+                self.rio[k] = "low"
             if self.start is None:
                 self.selected = "m"
             elif self.fault == "console":
                 raise TimeoutError()
         elif command == "ot br rioprf clear":
-            pass
+            self.rio.pop(k, None)
         else:
             if self.fault == "slow" and self.start is not None and 22 <= self.t - self.start < 23:
                 self.t += 3
@@ -760,6 +766,13 @@ class Collector(unittest.TestCase):
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
+
+    def test_ignored_rio_override(self):
+        with self.assertRaises(ValueError):
+            self.collect(fault="ignored-rio")
+        self.assertFalse(self.lab.departures)
+        self.assertEqual(self.lab.fleet.enabled, {"m", "p"})
+        self.assertFalse(self.lab.rio or self.lab.fleet.low)
 
     def test_admission_survivor(self):
         for mode, count in MODES.items():
@@ -1419,12 +1432,15 @@ class Collector(unittest.TestCase):
                     lab = Lab("staged", False)
                     root = Path(tmp) / "session"
                     reads = []
+                    rollback = False
 
                     def exchange(key, command):
+                        nonlocal rollback
                         answer = lab.exchange(key, command)
                         if key == "w" and command == "ot br rioprf low" and lab.start is not None:
+                            rollback = True
                             raise TimeoutError("lost steering acknowledgement")
-                        if (key, command) == (board, query):
+                        if rollback and (key, command) == (board, query):
                             reads.append(lab.t)
                             if len(reads) == 2:
                                 return answer.replace("med", "low").replace("fd11::/64", "::/0").replace("fd22", "fd33")

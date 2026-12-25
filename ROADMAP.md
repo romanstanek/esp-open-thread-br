@@ -742,6 +742,15 @@ matched 96 secondary replies through the survivor in addition to
 1,440 primary replies and 24 restoration replies. Seven injected
 secondary failures each prevented withdrawal and restored MP10/P4.
 
+The [steering replay](FAILOVER-PLAN.md#verify-steering-and-simultaneous-peer-paths-on-the-tap)
+now separates live preference checks, low RIO transmission and
+two-way traffic during overlap. Against the retained `a4313ea` builds,
+all 24 synthetic staged trials showed a low RIO and both peer paths.
+Replay flagged one successful old-path probe after acknowledgement
+in each synthetic immediate trial. An ignored RIO override cancelled
+the simulated stop and restored MP10/P4. Physical timing of the four
+additional console reads remains open.
+
 In the 12 earlier physical staged logs the first survivor poll was
 11 in six trials and 12 in six. Between polls 13 and 18 each recorded
 five more requests and five more replies on the survivor. This supports

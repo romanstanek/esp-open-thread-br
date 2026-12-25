@@ -40,7 +40,7 @@ Done
             return "fd11::/64\nDone"
         if command == "ot br omrprefix favored":
             return "fd22::/64 prf:low\nDone"
-        if command == "ot br routeprf":
+        if command in ("ot br routeprf", "ot br rioprf"):
             return ("low" if label in self.low else "med") + "\nDone"
         if command == "ot netdata show local":
             pref = "low" if label in self.low else "med"
@@ -81,6 +81,24 @@ class Topology(unittest.TestCase):
                 check_pair(self.lab.exchange, a, b, self.start, steered=True)
                 with self.assertRaises(ValueError):
                     check_pair(self.lab.exchange, b, a, self.start, steered=True)
+
+    def test_steered_requires_current_route_and_rio_preferences(self):
+        self.lab.low = {"m"}
+        commands = ("ot br routeprf", "ot br rioprf")
+        check_pair(self.lab.exchange, "m", "p", self.start, steered=True)
+        self.assertCountEqual([(k, cmd) for k, cmd in self.lab.calls if cmd in commands],
+                              [(k, cmd) for k in "mp" for cmd in commands])
+        # All four Network Data views still show the expected demotion.
+        for board, expected, wrong in (("m", "low", "med"), ("p", "med", "low")):
+            for name in commands:
+                for reply in (wrong + "\nDone", "high\nDone", expected, f"{expected}\n{expected}\nDone"):
+                    def changed(key, command):
+                        if (key, command) == (board, name):
+                            return reply
+                        return self.lab.exchange(key, command)
+
+                    with self.subTest(board=board, command=name, reply=reply), self.assertRaises(ValueError):
+                        check_pair(changed, "m", "p", self.start, steered=True)
 
     def test_fault_after_status(self):
         status = self.lab.exchange("m", "lab status")

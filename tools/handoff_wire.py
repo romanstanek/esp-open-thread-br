@@ -449,7 +449,11 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         result.update(diagnostic=True, host_transmitted=count, unobserved_requests=unobserved)
     if withdraw_router is not None:
         stream.seek(start)
-        ra = withdrawal_ns(stream, host, peer, macs, withdraw_router, first_request_ns=sent[0][0])
+        adverts = [] if campaign_window is not None else None
+        ra = withdrawal_ns(stream, host, peer, macs, withdraw_router, first_request_ns=sent[0][0],
+                           advertisements=adverts)
+        if campaign_window is not None:
+            campaign_window["advertisements"] = adverts
         result["withdrawal_ra"] = compare_withdrawal(ra, withdraw_ns, sent, replies)
     if peer_trace is not None:
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)

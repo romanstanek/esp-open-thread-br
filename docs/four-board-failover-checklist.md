@@ -74,6 +74,12 @@ local evidence or print a plan. Physical steps require an attended bench.
   python3 tools/handoff_taps.py "$CAMPAIGN" "$TAPS" --build-root "$BUILD_ROOT" --btmf --report-sha256 "$EXPECTED_REPORT_SHA256" --zone "$ZONE"
   ```
 
+  Check [steering and both peer paths](../FAILOVER-PLAN.md#verify-steering-and-simultaneous-peer-paths-on-the-tap).
+  Look for 24 each in `staged_low_rio_before_overlap` and
+  `staged_overlap_on_survivor`. Investigate any `stale_forwarding`
+  before accepting the campaign. A successful replay can include
+  these warnings.
+
   Review `staged_guard_on_survivor` separately. A count of 24 means
   sequences 18–21 passed through the survivor in both directions before
   the stop in every staged trial. Replay can succeed with a lower count.

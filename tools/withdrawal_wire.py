@@ -24,6 +24,13 @@ def require(condition):
 
 
 def _lifetimes(ip, mac, peer):
+    lifetime, longer, _ = route_info(ip, mac, peer)
+    return lifetime, longer
+
+
+def route_info(ip, mac, peer):
+    """Validate a direct RA and return /64 lifetime, longer routes and preference bits."""
+    preference = None
     size = int.from_bytes(ip[4:6], "big")
     ra = ip[40:]
     require(ip[7] == 255 and size == len(ra) and size >= 16 and size % 8 == 0 and ra[1] == 0)
@@ -51,13 +58,14 @@ def _lifetimes(ip, mac, peer):
             if bits == 64 and option[8:16] == peer.packed[:8]:
                 require(match is None)
                 match = lifetime
+                preference = flags & 0x18
             elif bits > 64 and peer in IPv6Network((option[8:24], bits), strict=False):
                 # At most one prefix of each length can cover this peer.
                 require(bits not in longer)
                 longer[bits] = lifetime
     # Match the firmware's invalidating_ra rule for ALL RIOs in this RA.
     require(match != 0 or not positive)
-    return match, longer
+    return match, longer, preference
 
 
 def direct_ra(ip, *, neighbor_targets=()):
@@ -82,13 +90,14 @@ def direct_ra(ip, *, neighbor_targets=()):
     return True
 
 
-def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None):
+def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None, advertisements=None):
     """Return the first matching withdrawal time in Unix nanoseconds.
 
     Use unscoped IPv6Address objects and Ethernet MAC strings ordered
     host, departing gateway, survivor. Exhausts the classic pcap stream.
     When first_request_ns is supplied, the last matching advertisement
-    strictly before that request must still be live at launch.
+    strictly before that request must still be live at launch. Optional
+    advertisements collects validated positive /64s in capture order.
     """
     require_routed_pair(host, peer)
     require(isinstance(macs, (list, tuple)) and len(macs) == 3)
@@ -118,7 +127,7 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
         require(dst == ALL_NODES and frame[:6] == ALL_NODES_MAC)
         require(vlan is None or tags == vlan)
         vlan = tags
-        lifetime, longer = _lifetimes(ip, old, peer)
+        lifetime, longer, preference = route_info(ip, old, peer)
         for bits, seconds in longer.items():
             require(not seconds or withdrawal is None)
             deadline = stamp + seconds * 1_000_000_000
@@ -128,6 +137,8 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
             continue
         if lifetime:
             require(withdrawal is None)
+            if advertisements is not None:
+                advertisements.append((stamp, lifetime, preference))
             # Tied refreshes cannot establish which lifetime superseded
             # the other. Identical repeated observations are harmless.
             deadline = stamp + lifetime * 1_000_000_000

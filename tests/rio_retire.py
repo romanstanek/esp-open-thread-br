@@ -9,7 +9,7 @@ import sys
 
 from stop_wire import mac
 from leader_wire import decode_echo
-from withdrawal_wire import _lifetimes
+from withdrawal_wire import route_info
 
 STOPS = {"keep": None, "wait0": 0, "wait1000": 1000, "low1000": 1000, "wait5000": 5000, "low5000": 5000}
 LARGE_PAYLOAD = {seq: bytes((seq+i) % 256 for i in range(48, 1280)) for seq in range(1, 41)}
@@ -32,16 +32,6 @@ def run(build, leader, mtu, seed, mode):
         args.append("--mtu")
     return subprocess.check_output(args, env=dict(os.environ, OT_NEXUS_SEED=str(seed), OPENBR_STOP_TAP="1"),
                                    text=True, timeout=30).splitlines()
-
-
-def rio_preference(ip, peer):
-    # _lifetimes already verified the options and unique matching /64.
-    pos = 56
-    while pos < len(ip):
-        if ip[pos] == 24 and ip[pos+2] == 64 and ip[pos+8:pos+16] == peer.packed[:8]:
-            return ip[pos+3] & 0x18
-        pos += ip[pos+1]*8
-    raise ValueError("missing route information option")
 
 
 def check(lines, leader, mtu, mode):
@@ -77,10 +67,9 @@ def check(lines, leader, mtu, mode):
         require(len(ip) >= 48 and ip[0] >> 4 == 6 and ip[6] == 58)
         if ip[40] == 134:
             require(dst == "0" and src in (a, b) and ip[24:40] == IPv6Address("ff02::1").packed)
-            ttl, longer = _lifetimes(ip, mac(src), peer)
+            ttl, longer, pref = route_info(ip, mac(src), peer)
             require(not longer)
             if src == b and ttl:
-                pref = rio_preference(ip, peer)
                 require(pref == (0x18 if mode.startswith(("low", "rio")) else 0))
                 low_ads += pref == 0x18
             if src == b and ttl == 0:

@@ -35,6 +35,27 @@ def inventory(path):
     return data
 
 
+def low_through_stop(advertisements, steer, first, command):
+    """Require a fresh low /64 before both trains and continuous coverage until stop."""
+    previous = expiry = None
+    for stamp, lifetime, preference in advertisements:
+        if stamp <= steer:
+            continue
+        if stamp >= command:
+            break
+        # Two different preferences at one capture tick have no reliable order.
+        if previous is not None and stamp == previous[0] and preference != previous[1]:
+            return False
+        previous = stamp, preference
+        if stamp < first:
+            expiry = stamp + lifetime * 10**9 if preference == 0x18 else None
+        elif expiry is None or stamp >= expiry or preference != 0x18:
+            return False
+        else:
+            expiry = stamp + lifetime * 10**9
+    return expiry is not None and expiry > command
+
+
 def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     large = stem.with_suffix(".large").read_text()
     ping = stem.with_suffix(".ping").read_text()
@@ -154,13 +175,22 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
                  departing_rejected=p["seq"] in rejected,
                  **({"return_stage": p["return_stage"]} if "return_stage" in p else {}))
             for p in probes if p["reply"] is None]
-    guard = None
+    stale = [p["seq"] for p in probes if window["first"] + p["sent_ns"] > ack + 100_000_000
+             and p["reply"] is not None and "old" in (p["request"], p["reply"])]
+    guard = overlap = low = None
     if mode == "staged":
-        guard = all(p["request"] == p["reply"] == "new" and
+        if secondary:
+            first = min(observed["first"], window["first"] + probes[14]["sent_ns"])
+            steer = launch + round(polls["steer_s"] * 10**9)
+            low = low_through_stop(window["advertisements"], steer, first, command)
+            overlap = all(p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9
+                          for p in probes[14:19])
+        guard = all(p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9 and
                     window["first"] + p["sent_ns"] + p["rtt_ns"] < command for p in probes[18:22])
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
-                for p in probes[-2:])
-    return dict(first_new_request=small["first_new_request"], changes=small["changes"],
+                and (mode != "staged" or p["rtt_ns"] < 10**9) for p in probes[-2:])
+    return dict(stale_forwarding=stale, overlap_on_survivor=overlap, low_rio_before_overlap=low,
+                first_new_request=small["first_new_request"], changes=small["changes"],
                 secondary_replies=secondary_replies, post_stop_replies=post_stop_replies,
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
                 missing_old=small["missing_old"], missing_new=small["missing_new"],
@@ -266,6 +296,9 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
         post_stop_replies=sum(e["post_stop_replies"] for e in events.values()),
         sustained=sum(e["sustained"] for e in events.values()),
         final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
+        stale_forwarding=sum(len(e["stale_forwarding"]) for e in events.values()),
+        staged_overlap_on_survivor=sum(e["overlap_on_survivor"] is True for e in events.values()),
+        staged_low_rio_before_overlap=sum(e["low_rio_before_overlap"] is True for e in events.values()),
         staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),
         withdrawal_counts={mode: withdrawal_counts(row for key, row in events.items() if key.startswith(mode + "/"))
                            for mode in MODES},

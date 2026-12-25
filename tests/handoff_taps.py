@@ -10,7 +10,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from handoff_taps import inspect_edge, inspect_restoration, inventory, review_taps, withdrawal_counts
+from handoff_taps import inspect_edge, inspect_restoration, inventory, low_through_stop, review_taps, withdrawal_counts
 from handoff_peers import BOARDS, build_directory, digest
 from qualify_fleet import SCOPE
 from handoff_rotation import MODES, RESTORE_FILES, review_campaign, schedule
@@ -112,6 +112,9 @@ class CampaignTap(unittest.TestCase):
                           result["staged_guard_on_survivor"]), (48, 48, 48, 24))
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
                          (144, 1440, 1440))
+        self.assertEqual(result["staged_overlap_on_survivor"], 24)
+        self.assertEqual(result["staged_low_rio_before_overlap"], 24)
+        self.assertEqual(result["stale_forwarding"], 24)
         self.assertEqual(result["secondary_replies"], 96)
         self.assertEqual(result["post_stop_replies"], 72)
         self.assertEqual(len(result["restored_transit"]), 4)
@@ -495,6 +498,40 @@ class CampaignTap(unittest.TestCase):
                    for i, (t, f) in rows.items()})
         return check, rows, indexes
 
+    def test_low_rio_freshness(self):
+        second = 10**9
+
+        def observed(*updates):
+            return low_through_stop(updates, 8*second, 14*second, 22*second)
+
+        self.assertFalse(observed((14*second, 30, 24)))
+        self.assertFalse(observed((11*second, 11, 24)))
+        self.assertFalse(observed((11*second, 30, 0), (11*second, 30, 24)))
+        early = (11*second, 5, 24)
+        self.assertFalse(observed(early, (16*second, 30, 24)))
+        self.assertTrue(observed(early, (16*second-1, 30, 24)))
+
+    def test_steering_and_overlap(self):
+        def replay(updates, switch=10):
+            path = self.root / "steering.pcap"
+            path.write_bytes(make_tap(self.ping, "m", "p", staged=True, large=self.large,
+                                      other=self.stem.with_suffix(".other").read_text(),
+                                      after=self.stem.with_suffix(".after").read_text(),
+                                      updates=updates, switch_seq=switch))
+            return inspect_edge(self.stem, path, INVENTORY, "staged", "m", "p", "UTC", secondary=True)[0]
+
+        # A correct host path does not prove when or whether the RA was sent.
+        for updates in ((), ((7000, 3),), ((11000, 0),), ((15000, 3),),
+                        ((11000, 3), (17000, 0), (19000, 3))):
+            with self.subTest(updates=updates):
+                row = replay(updates)
+                self.assertFalse(row["low_rio_before_overlap"])
+                self.assertTrue(row["overlap_on_survivor"])
+        row = replay(((11000, 3),), switch=15)
+        self.assertTrue(row["low_rio_before_overlap"])
+        self.assertFalse(row["overlap_on_survivor"])
+        self.assertTrue(row["guard_on_survivor"])
+
     def test_secondary_tap(self):
         check, rows, indexes = self.check_secondary_train(8, 4)
         self.assertEqual(check(rows)[0]["secondary_replies"], 4)
@@ -598,6 +635,8 @@ if __name__ == "__main__":
             assert result["radio_health"] == local["radio_health"]
             assert result["sustained"] == result["final_on_survivor"] == 48
             assert result["staged_guard_on_survivor"] == 24 and result["small_replies"] == 1440
+            assert result["staged_overlap_on_survivor"] == result["staged_low_rio_before_overlap"] == 24
+            assert result["stale_forwarding"] == 24
             assert result["secondary_replies"] == 96
             assert result["post_stop_replies"] == 72
             assert result["withdrawal_counts"]["immediate"]["old_requests_after"] == 24

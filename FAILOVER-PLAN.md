@@ -1599,8 +1599,12 @@ nine replies on the survivor. This includes five primary intervals
 and four secondary probes. A poll straddling a packet can cause a
 conservative abort. The original primary guard at polls 18–21 still
 requires one additional request and reply per interval. At second 22
-verify all four route views and both host routes before stopping the
-departing gateway. A failed check cancels the withdrawal. Immediate
+verify all four route views and both host routes. Read back both
+`ot br routeprf` and `ot br rioprf` on each active gateway. Require
+low on the departing gateway and medium on the survivor. The four
+extra reads share the existing deadline at second 25. Stale low
+Network Data alone can outlive a cleared override. A failed check
+cancels the withdrawal. Immediate
 trials keep their original single stream.
 
 Check the secondary stream's own one-second cadence within 500 ms
@@ -1908,8 +1912,37 @@ alone cannot establish when macOS removed the route. For staged trials,
 `guard_on_survivor` requires sequences 18–21 to complete through the
 survivor in both directions before the stop command. `final_on_survivor`
 requires the last two requests to follow the observed withdrawal and
-use the survivor in both directions. Check loss counts separately even
-when the command succeeds.
+use the survivor in both directions. For staged events both flags also
+require each tap RTT below one second, independent of the host clock
+comparison tolerance. Check loss counts separately even when the
+command succeeds.
+
+#### Verify steering and simultaneous peer paths on the tap
+
+`staged_low_rio_before_overlap` counts staged trials where the
+departing gateway advertised a positive low-preference RIO for the
+primary peer's /64 after the steering marker and strictly before
+both primary sequence 14 and the first secondary request. Require
+continuous low coverage through the stop command. A conflicting
+preference at the same timestamp, a gap at refresh or a return to
+medium during the overlap forfeits this evidence. The tap establishes
+transmission. The controller's route checks establish its choice.
+
+`staged_overlap_on_survivor` counts trials with all four secondary
+echoes and primary sequences 14–18 through the survivor in both
+directions, each below one second. The primary slots cover the four
+concurrent sends and the next primary send. Polls 13 and 18 can
+straddle individual packets. Check their separate nine-request and
+nine-reply delta without assigning particular packets to a counter.
+
+`stale_forwarding` lists primary sequences with a successful reply
+using the departing gateway in either direction when the request
+started more than 100 ms after stop acknowledgement. The summary
+counts these sequences. Inspect any nonzero result before accepting
+a run. Unanswered old-bound requests and replies already in flight
+remain separate withdrawal diagnostics. The synthetic immediate
+fixture intentionally retains the old path for sequence 9, which
+triggers this warning in all 24 immediate trials.
 
 ### Follow a missing reply across the four boards
 

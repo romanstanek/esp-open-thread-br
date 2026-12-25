@@ -219,6 +219,12 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demote
             stale = True
         else:
             require(expected.items() <= observed.items())
+    if steered:
+        # Published routes can lag a local change. RIO preference is
+        # independent of Thread Network Data and needs its own readback.
+        for label, preference in ((a, "low"), (b, "med")):
+            require(ot(exchange, label, "ot br routeprf") == [preference])
+            require(ot(exchange, label, "ot br rioprf") == [preference])
     if rollback:
         require(not steered and not overlap)
         for label in (a, b):

@@ -156,6 +156,8 @@ python3 tests/handoff_topology.py
 python3 tests/handoff_mac.py
 python3 tests/handoff_trial.py
 python3 tests/handoff_taps.py
+python3 tests/handoff_deadlines.py
+python3 tests/handoff_stale.py
 python3 tests/handoff_recovery.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
