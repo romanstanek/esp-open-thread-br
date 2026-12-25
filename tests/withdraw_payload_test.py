@@ -3,7 +3,7 @@ import unittest
 import re
 from unittest.mock import Mock
 
-from withdraw_payload import END, check, compare_deadlines
+from withdraw_payload import END, LOCAL_MODES, check, compare_deadlines
 
 
 def transcript(delay, primary, retry=None, *, following=20):
@@ -62,6 +62,11 @@ def mixed(order, mode, *, full_arrival=0, polls=(), refresh=((1025, -1), (3072, 
         "prepare mode=stop-now", f"prepare mode={mode}")
     lines = []
     attempts = 0
+    if mode == "stop-witness":
+        text = text.replace("return_probe id=150 ", "withdraw_witness ms=149000 before=2\nreturn_probe id=150 ")
+    snapshot = "withdraw_snapshot ms=150000 before=2\n" if mode == "stop-snapshot" else ""
+    text = text.replace("withdraw ms=150000 via=A\n", "").replace(
+        "return_probe id=151 ", f"withdraw ms=150000 via=A\n{snapshot}return_probe id=151 ")
     for line in text.splitlines():
         lines.append(line)
         if not line.startswith("return_probe "):
@@ -76,12 +81,18 @@ def mixed(order, mode, *, full_arrival=0, polls=(), refresh=((1025, -1), (3072, 
             for index, hop in enumerate(polls):
                 full_delay = 500 + 25*index
                 lines.append(f"withdraw_wait id={rid} ms={(rid-1)*1000+full_delay} peer=3072 hop={hop}")
+        if size and mode in LOCAL_MODES:
+            for index, (prior, before, cache, now) in enumerate(polls):
+                full_delay = 500 + 25*index
+                hop = 3072 if now & 8 else 65534
+                lines.append(f"withdraw_growth id={rid} ms={(rid-1)*1000+full_delay} prior={prior} "
+                             f"before={before:x} cache={cache} now={now:x}")
         if size and full_arrival:
             continue
         attempts += 1
         extra = END + attempts
         sent = (rid-1)*1000 + fixed.get(mode, full_delay if size else 900)
-        after = 3072
+        after = cache if size and mode in LOCAL_MODES and polls else 3072
         if mode in ("stop-refresh", "stop-refresh-early"):
             prior, after = refresh[rid-151]
             lines.append(f"withdraw_refresh id={rid} ms={sent} prior={prior} after={after}")
@@ -190,6 +201,87 @@ class WaitRetry(unittest.TestCase):
         control = replay(mixed(order, "stop-now", full_arrival=arrival), size=order)[0]
         text = mixed(order, mode, full_arrival=arrival, polls=polls)
         return replay(text, control=control, size=order, mode=mode, change=change)[1:]
+
+    def test_growth_wait(self):
+        wait = (1025, 2, -1, 2)
+        ready = (1025, 2, -1, 10)
+        for order in ("large-first", "small-first"):
+            for polls, elapsed in (([wait]*11, 770), ([wait, ready], 545), ([ready], 520),
+                                   ([wait, (1025, 2, 1025, 2)], 545), ([(1025, 2, -2, 2)], 520),
+                                   ([(0, 2, -1, 2)], 520), ([(1025, 2, -1, 3)], 520)):
+                with self.subTest(order=order, polls=polls):
+                    _, times = self.trial("stop-growth", polls=polls, order=order)
+                    self.assertCountEqual(times, [elapsed, 920])
+        self.assertEqual(self.trial("stop-growth", polls=[wait], arrival=525)[1], [920])
+        self.assertEqual(self.trial("stop-growth", arrival=500)[1], [920])
+
+    def test_snapshot(self):
+        polls = [(1025, 2, -1, 2), (1025, 2, -1, 10)]
+        self.assertEqual(self.trial("stop-snapshot", polls=polls)[1], [545, 920])
+        row = "withdraw_snapshot ms=150000 before=2"
+        for replacement in ("", row+"0", row+"\n"+row, row.replace("150000", "150001")):
+            with self.assertRaises(RuntimeError):
+                self.trial("stop-snapshot", polls=polls, change=lambda text: text.replace(row, replacement))
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-growth", polls=polls, change=lambda text: text+"\n"+row)
+
+    def test_witness_before_probe(self):
+        polls = [(1025, 2, -1, 2), (1025, 2, -1, 10)]
+        self.assertEqual(self.trial("stop-witness", polls=polls)[1], [545, 920])
+        row = "withdraw_witness ms=149000 before=2"
+        for replacement in ("", row+"0", row+"\n"+row, row.replace("149000", "150000")):
+            with self.assertRaises(RuntimeError):
+                self.trial("stop-witness", polls=polls, change=lambda text: text.replace(row, replacement))
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-growth", polls=polls, change=lambda text: text+"\n"+row)
+
+    def test_snapshot_must_precede_first_send(self):
+        def move(text):
+            start = text.index("withdraw ms=")
+            end = text.index("withdraw_frame id=151 ")
+            next_probe = text.index("return_probe id=152 ")
+            return text[:start] + text[end:next_probe] + text[start:end] + text[next_probe:]
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-snapshot", polls=[(1025, 2, -1, 10)], change=move)
+
+    def test_local_cache_matches_concurrent_mapping(self):
+        def shift(text):
+            text = text.replace("router_peer ms=140000", "router_peer ms=150000")
+            for i in range(141, 144):
+                text = text.replace(f"mapping id={i} ", f"mapping id={i+10} ")
+            return text
+        order = "large-first"
+        control = replay(shift(mixed(order, "stop-now")), size=order)[0]
+        for mode in ("stop-snapshot", "stop-growth"):
+            text = shift(mixed(order, mode, polls=[(3072, 2, -1, 10)]))
+            replay(text, control=control, size=order, mode=mode)
+            with self.assertRaises(RuntimeError):
+                replay(text.replace("prior=3072", "prior=1025"), control=control, size=order, mode=mode)
+
+    def test_growth_rejects_bad_evidence(self):
+        wait = (1025, 2, -1, 2)
+        ready = (1025, 2, -1, 10)
+        for polls in ([wait]*10, [wait]*12, [ready, ready], [wait, (1025, 4, -1, 10)],
+                      [(1536, 2, -1, 2)], [(1025, 2, -3, 2)], [(1025, 2, 0, 1 << 63)]):
+            with self.subTest(polls=polls), self.assertRaises(RuntimeError):
+                self.trial("stop-growth", polls=polls)
+        for old, new in (("ms=150525 prior", "ms=150524 prior"), ("ingress=A a=-1", "ingress=A a=3072"),
+                         ("now=a", "now=3"), ("survivor=1024", "survivor=4096")):
+            with self.assertRaises(RuntimeError):
+                self.trial("stop-growth", polls=[wait, ready], change=lambda text: text.replace(old, new))
+        with self.assertRaises(RuntimeError):
+            self.trial("stop-growth", polls=[wait, ready], arrival=525)
+
+    def test_poll_cannot_follow_resend(self):
+        def move(text):
+            polls, other = [], []
+            for line in text.splitlines():
+                (polls if line.startswith(("withdraw_wait", "withdraw_growth")) else other).append(line)
+            return "\n".join(other + polls)
+
+        for mode, polls in (("stop-wait", [65534, 3072]), ("stop-growth", [(1025, 2, -1, 10)])):
+            with self.assertRaises(RuntimeError):
+                self.trial(mode, polls=polls, change=move)
 
     def test_child_at_first_poll_retries_immediately(self):
         def promote(text):

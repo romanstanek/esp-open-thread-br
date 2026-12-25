@@ -186,6 +186,15 @@ checking for a route every 25 ms reduced missed deadlines from 57 to
 wait required simulator knowledge of the peer's current locator and
 left all 28 former-child misses unresolved. Firmware timing is unchanged.
 
+A [local routing snapshot before the handoff probe](FAILOVER-PLAN.md#waiting-for-a-locally-visible-route-after-withdrawal)
+reduced missed deadlines from 80 to 59 across 1,800 Nexus trials.
+It matched each peer-aware deadline outcome using A's reachable router
+IDs and destination cache. Sampling at withdrawal lost one previously
+timely reply when the peer promoted during the probe. In the final
+200 trials the earlier snapshot neither gained nor lost a deadline.
+The harness still supplies the host timeout and handoff timing.
+Larger meshes and physical handoffs remain unverified.
+
 [Selective cache removal](FAILOVER-PLAN.md#selective-child-locator-refresh-at-retry)
 in Nexus changed all 28 former-child failures to `NoRoute` and recovered
 no deadlines at 500 ms. With a 250 ms timeout, 386 of 416 removals
@@ -290,10 +299,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 43 hours 30 minutes the four boards had 523 samples
-with no reported health issues. All 20,880 wired replies arrived through
-MP10, including three that took at least one second. Of 10,440 mesh
-probes, 10,439 returned. In round 2762 the P4 CLI
+zero-loss check. At 43 hours 45 minutes the four boards had 526 samples
+with no reported health issues. All 21,000 wired replies arrived through
+MP10, including three that took at least one second. Of 10,500 mesh
+probes, 10,499 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

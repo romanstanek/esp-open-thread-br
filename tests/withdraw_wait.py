@@ -1,10 +1,10 @@
-"""Matched mixed-size Nexus withdrawals with adaptive, oracle and fixed waits."""
+"""Matched mixed-size Nexus withdrawals with adaptive, oracle, fixed and local waits."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from withdraw_payload import END, MIXED_SIZES, WAIT_MODES, check, prefix
+from withdraw_payload import END, LOCAL_MODES, MIXED_SIZES, WAIT_MODES, check, prefix
 from withdraw_tx import run
 from withdraw_tx_events import validate
 
@@ -15,6 +15,7 @@ POLICIES = WAIT_MODES
 
 class Arm:
     def __init__(self, log, order, mode, baseline):
+        self.mode = mode
         self.trace, self.totals, _ = check(log, order, mode, baseline)
         self.lines = log.read_text().splitlines()
         self.tx = validate(self.lines, self.trace)
@@ -24,9 +25,10 @@ class Arm:
         self.stamps = {}
         self.routes = {}
         last_poll = {}
+        self.growth = {}
         for line in self.lines:
             kind = line.partition(" ")[0]
-            if kind not in ("withdraw_frame", "withdraw_time", "repeat", "resend", "retry_route", "withdraw_wait"):
+            if kind not in ("withdraw_frame", "withdraw_time", "repeat", "resend", "retry_route", "withdraw_wait", "withdraw_growth"):
                 continue
             fields = dict(token.split("=") for token in line.split()[1:])
             rid = int(fields["id"])
@@ -38,6 +40,8 @@ class Arm:
                 self.sent[rid] = (int(fields["ms"]), line)
             elif kind == "retry_route":
                 self.routes[rid] = line
+            elif kind == "withdraw_growth":
+                self.growth.setdefault(rid, []).append(fields)
             elif kind == "withdraw_wait":
                 last_poll[rid] = int(fields["ms"]), int(fields["hop"])
             else:
@@ -53,6 +57,20 @@ class Arm:
                                        <= parent*1000000 for rid in candidates)
         if sum(self.success.values()) != self.totals["first_on_time"]:
             raise RuntimeError(f"deadline totals disagree: {log}")
+        for parent, polls in self.growth.items():
+            last = polls[-1]
+            if parent not in self.retries:
+                group = "cancelled"
+            elif len(polls) == 1:
+                group = "immediate"
+            elif int(last["now"], 16) & ~int(last["before"], 16):
+                group = "new_route"
+            elif last["cache"] != "-1":
+                group = "cache_changed"
+            else:
+                group = "cap"
+            self.totals[group] += 1
+            self.totals[group + "_timely"] += self.success[parent]
         for parent, (ms, hop) in last_poll.items():
             if parent not in self.retries:
                 group = "cancelled"
@@ -65,7 +83,7 @@ class Arm:
 
     def cutoff(self):
         # First opportunity for a different decision. A short-packet retry
-        # before this point is common to all three policies.
+        # before this point is common to all policies.
         for parent in self.parents:
             at = (parent-1)*1000 + 500
             if self.sizes[parent] == 1232 and self.stamps.get((parent, "arrival_us"), at*1000+1) > at*1000:
@@ -90,6 +108,21 @@ def compare(adaptive, candidate):
     cutoff = adaptive.cutoff()
     if candidate.cutoff() != cutoff or candidate.before(cutoff) != adaptive.before(cutoff):
         raise RuntimeError("unmatched history before first possible full-size retry")
+    if candidate.mode in LOCAL_MODES:
+        # The local observation must be passive until the first deferral.
+        for parent, polls in candidate.growth.items():
+            rid = adaptive.retries.get(parent)
+            at = int(polls[0]["ms"])
+            if (rid is None or adaptive.sent[rid][0] != at or adaptive.before(at) != candidate.before(at)
+                    or adaptive.sent[rid][1].split(" a=")[1].split()[0] != polls[0]["cache"]):
+                raise RuntimeError("unmatched history or cache before polling")
+            if parent not in candidate.retries or candidate.sent[candidate.retries[parent]][0] != at:
+                break
+        else:
+            normalized = [line.replace(f"prepare mode={candidate.mode} ", f"prepare mode={ADAPTIVE} ")
+                          for line in candidate.lines if not line.startswith(("withdraw_growth", "withdraw_snapshot", "withdraw_witness"))]
+            if normalized != adaptive.lines:
+                raise RuntimeError("local observation changed a trace without deferral")
     changes = Counter()
     prior_misses = Counter()
     for parent, before in adaptive.success.items():
@@ -116,6 +149,7 @@ def trial(build, order, seed):
         raise RuntimeError(f"adaptive trace differs from stock: {log}")
     result = {"stop-now": base_counts, ADAPTIVE: adaptive.totals}
     groups = Counter()
+    oracle = None
     for mode in POLICIES:
         path = run(build, order, seed, mode, traced=True)
         candidate = Arm(path, order, mode, baseline)
@@ -123,19 +157,25 @@ def trial(build, order, seed):
             changes, misses = compare(adaptive, candidate)
         except RuntimeError as error:
             raise RuntimeError(f"{error}: {path}") from error
+        if mode == "stop-wait":
+            oracle = candidate.success
+        elif mode in LOCAL_MODES and oracle is not None:
+            changes["oracle_only"] = sum(ok and not candidate.success[i] for i, ok in oracle.items())
+            changes["local_only"] = sum(not ok and candidate.success[i] for i, ok in oracle.items())
         result[mode] = candidate.totals + changes
         for (error, outcome), n in misses.items():
             groups[mode, error, outcome] += n
     return result, groups
 
 
-def main(build, count):
+def main(build, count, first_seed=1):
     (build / "withdraw-tx").mkdir(exist_ok=True)
+    seeds = range(first_seed, first_seed + count)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for order in MIXED_SIZES:
             totals = {mode: Counter() for mode in ("stop-now", ADAPTIVE, *POLICIES)}
             groups = Counter()
-            for result, misses in pool.map(lambda seed: trial(build, order, seed), range(1, count+1)):
+            for result, misses in pool.map(lambda seed: trial(build, order, seed), seeds):
                 for mode, row in result.items():
                     totals[mode].update(row)
                 groups.update(misses)
@@ -146,6 +186,11 @@ def main(build, count):
                                                   "both_by_deadline", "both_replied")), flush=True)
                 if mode not in POLICIES:
                     continue
+                if mode in LOCAL_MODES:
+                    if "stop-wait" in POLICIES:
+                        print(f"order={order} mode={mode} oracle_only={row['oracle_only']} local_only={row['local_only']}")
+                    for group in ("immediate", "new_route", "cache_changed", "cap", "cancelled"):
+                        print(f"order={order} mode={mode} growth={group} count={row[group]} timely={row[group + '_timely']}")
                 if mode == "stop-wait":
                     for group in ("ready", "became_ready", "no_hop_at_cap", "cancelled"):
                         print(f"order={order} route={group} count={row[group]} timely={row[group + '_timely']}")
@@ -155,14 +200,16 @@ def main(build, count):
                 for error in sorted({"NoRoute", "OK"} | {e for m, e, _ in groups if m == mode}):
                     print(f"order={order} mode={mode} prior_missed_retry_error={error}",
                           *(f"{k}={groups[mode, error, k]}" for k in ("recovered", "still_missed")))
-    print(f"PASS  {count*2} matched adaptive, oracle wait and fixed wait withdrawals")
+    print(f"PASS  {count*2} matched adaptive, oracle, fixed and local wait withdrawals "
+          f"(seeds {first_seed}–{first_seed+count-1})")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("count", type=int, nargs="?", default=300)
+    parser.add_argument("--first-seed", type=int, default=1)
     args = parser.parse_args()
-    if not 1 <= args.count < 2**32:
-        parser.error("expected a positive uint32 seed count")
-    main(args.build.resolve(), args.count)
+    if args.count < 1 or not 1 <= args.first_seed <= 2**32 - args.count:
+        parser.error("expected a nonempty range of positive uint32 seeds")
+    main(args.build.resolve(), args.count, args.first_seed)

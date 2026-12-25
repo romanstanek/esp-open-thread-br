@@ -13,10 +13,28 @@ struct ManagerReturn
     char ingress[301]{};
     unsigned delay = 0, parent[16]{};
     bool adaptive = false;
-    bool waitForHop = false, fixedWait = false, refresh = false, early = false;
+    bool localWait = false, waitForHop = false, fixedWait = false, refresh = false, early = false;
     bool survivor = false;
     const char *stop = nullptr;
     unsigned rxBefore = 0;
+
+    bool atWithdrawal = false, atWitness = false;
+    int priorCache = -1;
+    unsigned long long priorRoutes = 0;
+
+    static unsigned long long Reachable(Node &a)
+    {
+        VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() || a.Get<Mle::Mle>().IsLeader());
+        unsigned long long mask = 0;
+        auto &table = a.Get<RouterTable>();
+        for (const auto &entry : table)
+        {
+            const auto loc = entry.GetRloc16();
+            if (loc != otThreadGetRloc16(&a.GetInstance()) && table.GetNextHop(loc) != Mle::kInvalidRloc16)
+                mask |= 1ULL << Mle::RouterIdFromRloc16(loc);
+        }
+        return mask;
+    }
 
     void Withdraw(Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live, Echo &echo, unsigned ms)
     {
@@ -80,6 +98,21 @@ struct ManagerReturn
             const int after = Locator(&a.GetInstance(), echo.dst);
             VerifyOrQuit(after == (remove ? -1 : prior));
             printf("withdraw_refresh id=%u ms=%u prior=%d after=%d\n", original, ms, prior, after);
+        }
+        if (localWait && delay <= 750)
+        {
+            const int cache = Locator(&a.GetInstance(), echo.dst);
+            const auto now = Reachable(a);
+            printf("withdraw_growth id=%u ms=%u prior=%d before=%llx cache=%d now=%llx\n",
+                   original, ms, priorCache, priorRoutes, cache, now);
+            // No assumption about the new router's identity. An unrelated
+            // route can release the retry, and a quiet table hits the cap.
+            if (priorCache >= 0 && Mle::IsChildRloc16(priorCache) && cache == -1 &&
+                !(now & ~priorRoutes) && delay < 750)
+            {
+                delay += 25;
+                return;
+            }
         }
         auto target = otThreadGetRloc16(&peer.GetInstance());
         if (waitForHop && delay <= 750 && peer.Get<Mle::Mle>().IsRouter())
@@ -221,10 +254,25 @@ struct ManagerReturn
                 if (useA && !committed) trial = id;
             }
         }
+        if (atWitness && trial == id)
+        {
+            priorRoutes = Reachable(a);
+            printf("withdraw_witness ms=%u before=%llx\n", ms, priorRoutes);
+        }
         if (stop && committed)
         {
             VerifyOrQuit(useA);
             Withdraw(a, b, peer, leader, live, echo, ms);
+            if (atWithdrawal && ms == committed)
+            {
+                priorRoutes = Reachable(a);
+                printf("withdraw_snapshot ms=%u before=%llx\n", ms, priorRoutes);
+            }
+            if (localWait && delay == 500)
+            {
+                priorCache = Locator(&a.GetInstance(), echo.dst);
+                if (!atWithdrawal && !atWitness) priorRoutes = Reachable(a);
+            }
         }
         ingress[id] = useA ? 'A' : 'B';
         const bool admit = !useA || installed;

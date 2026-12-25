@@ -3930,6 +3930,89 @@ a hop at the cap did. Waiting unconditionally lost 52 deadlines.
 These results support investigating stale destination handling separately
 from route availability. They do not justify a firmware delay change.
 
+#### Waiting for a locally visible route after withdrawal
+
+Can A recover the same deadlines without looking up the peer's new
+locator? In these Nexus trials A records the destination's cache entry
+before each full-size original and a bit per other router ID with a
+usable next hop. Compare three times for saving that set of reachable IDs.
+
+* `stop-growth` samples the set just before each full-size original.
+* `stop-snapshot` samples it once when B withdraws after the successful
+  witness through A. Only the router set is frozen.
+* `stop-witness` samples it before each handoff probe through A and
+  retains the last sample when the probe succeeds. This captures the
+  set one second before withdrawal.
+
+At the host's 500 ms timeout, wait only if the original had a child
+mapping, the entry is now absent and no additional ID is reachable.
+Check every 25 ms. Retry once when any condition clears or at 750 ms.
+Cancel on an original reply. Small requests retain their 900 ms retry.
+Neither arm modifies the cache. The peer locator and promotion time
+serve as diagnostics after the decision.
+
+The [runner](tests/withdraw_wait.py) compares the same primary IDs
+against both the adaptive retry and the simulator's peer-aware wait.
+It checks the history through the first deferral and requires an unchanged
+trace, apart from instrumentation, in trials without a deferral.
+Replay also checks the order of withdrawal, snapshot, frames, polls and
+resends, and compares overlapping cache samples with the promotion log.
+
+```sh
+for build in build-ot-weight-recovery-board build-ot-weight-recovery
+do
+    python3 tests/withdraw_wait.py "$build" 300
+    python3 tests/withdraw_wait.py "$build" 100 --first-seed 301
+    python3 tests/withdraw_wait.py "$build" 50 --first-seed 401
+done
+```
+
+Across the original 1,200 trials each arm sent 177,991 originals and
+277 retries. No peer received both copies. Gains and losses are relative
+to the 500 ms adaptive retry for the same request.
+
+| Route observation | Timely | Late | Unanswered | Gained | Lost |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Peer-aware wait | 177,951 | 5 | 35 | 17 | 0 |
+| Local set at original | 177,944 | 12 | 35 | 17 | 7 |
+| Local set at withdrawal | 177,951 | 5 | 35 | 17 | 0 |
+
+In all seven regressions the promoted router was already reachable at
+the original send. Waiting for another ID held the retry until 750 ms.
+The withdrawal snapshot let all seven retry at 500 ms and restored
+their original reply times. Of 155 full-size retries with that snapshot,
+123 went immediately, 23 saw a new route while waiting and nine hit the
+cap. The corresponding timely counts were 95, 20 and zero. All 28
+former-child misses remained unresolved.
+
+Seeds 301–400 exposed one regression in 400 additional trials. Across
+59,241 originals, the adaptive retry missed 13 deadlines. The withdrawal
+snapshot recovered four and lost one. In default-timer small-first seed
+364, the peer promoted at 120.415 s. Its route was already present at
+withdrawal at 121 s. The snapshot pushed request 122's retry from
+500 to 750 ms. Its reply moved from 790.640 to 1,041.960 ms.
+
+In seed 364 the successful witness started at 120 s. Sampling then
+captured the table before promotion and restored the 790.640 ms reply.
+Across seeds 1–400 this earlier snapshot recovered 21 deadlines and
+lost none. Seeds 401–450 added 200 trials and 29,402 originals. In
+that final set both the adaptive and witness policies missed ten
+deadlines. One unanswered request became a late reply. There was
+no additional gain in timely replies.
+
+Overall, across 1,800 simulated withdrawals and 266,634 originals,
+the witness snapshot reduced misses from 80 to 59 (eight late, 51
+unanswered). It matched the peer-aware wait on each request's deadline
+outcome. Both the adaptive and witness policies used 427 retries and
+no peer saw both copies.
+
+Only the delay decision uses A's local route and cache observations.
+The harness supplies the host timeout, knows the withdrawal instant
+and still inspects peer Network Data during handoff. An unrelated router
+can release the wait in a larger mesh. The three-node result does not
+establish firmware behavior, safety for non-idempotent traffic or
+physical recovery.
+
 #### Selective child locator refresh at retry
 
 Can A use the host timeout and its local cache to repair those 28

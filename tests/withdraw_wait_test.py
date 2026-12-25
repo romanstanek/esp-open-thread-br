@@ -48,6 +48,17 @@ class WaitComparison(unittest.TestCase):
                     interventions(unchanged, candidate)
                 self.assertEqual(interventions(arm(base, prior=1025), candidate), {151: 1025})
 
+    def test_growth_requires_matching_cache_and_passive_observations(self):
+        base = arm("stop-adaptive")
+        for mode in ("stop-growth", "stop-snapshot", "stop-witness"):
+            candidate = arm(mode, [(1025, 2, 3072, 10)])
+            self.assertEqual(compare(base, candidate)[0]["equal"], 1)
+            candidate.lines.append("unexpected")
+            with self.assertRaises(RuntimeError):
+                compare(base, candidate)
+            with self.assertRaises(RuntimeError):
+                compare(base, arm(mode, [(1025, 2, -1, 2), (1025, 2, -1, 10)]))
+
     def test_matching_and_tampering(self):
         base = arm("stop-adaptive")
         for mode, polls, group in (("stop-wait", [65534, 3072], "became_ready"),

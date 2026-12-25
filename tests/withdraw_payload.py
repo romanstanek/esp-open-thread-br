@@ -15,7 +15,8 @@ DELAYS = {"stop-retry-250": 250, "stop-retry-500": 500, **LATE_DELAYS}
 MODES = ("stop-now", *DELAYS)
 SIZES = (0, 1232)
 MIXED_MODES = ("stop-now", "stop-retry-500", "stop-retry-900", "stop-adaptive")
-WAIT_MODES = ("stop-wait", "stop-wait-fixed")
+LOCAL_MODES = ("stop-growth", "stop-snapshot", "stop-witness")
+WAIT_MODES = ("stop-wait", "stop-wait-fixed", *LOCAL_MODES)
 EARLY_MODES = ("stop-early", "stop-refresh-early")
 REFRESH_MODES = ("stop-refresh", "stop-refresh-early")
 VARIABLE_MODES = ("stop-adaptive", "stop-refresh", *WAIT_MODES, *EARLY_MODES)
@@ -65,7 +66,7 @@ def check(log, size, mode, control=None):
     require((mixed or size in SIZES) and mode in (MIXED_MODES + VARIABLE_MODES if mixed else MODES))
     require(rows("withdraw_payload") == [f"withdraw_payload bytes={size}"])
     trace = parse(log, True, lines=lines)
-    _, stats, (promotion, _, requests, replies, mappings) = trace
+    _, stats, (promotion, slot, requests, replies, mappings) = trace
     stats["payload"] = size
     # The legacy transit lines truncate the Nexus clock. An arrival
     # at 250.560 ms did not precede a retry at 250.000 ms.
@@ -107,21 +108,67 @@ def check(log, size, mode, control=None):
     # payload, independent of parity in the separate retry ID space.
     sizes = [SIZES[(i + (size == "large-first")) % 2] if mixed else size for i in range(END)]
     delay = 0 if mode in VARIABLE_MODES else DELAYS.get(mode)
-    polls = iter(rows("withdraw_wait"))
+    polls = iter(rows("withdraw_wait", "withdraw_growth"))
+    observed = {}
+    final_cache = {}
+    final_routes = {}
+
+    def valid_cache(value):
+        return value in (-2, -1) or (0 <= value < 0xfc00 and not value & 0x200)
+
     final_hop = {}
     initial = re.fullmatch(r"manager initial survivor=([0-9a-f]{4}) failed=[0-9a-f]{4} selected=\1",
                            rows("manager initial ")[0])
     require(initial)
     survivor = int(initial[1], 16)
+    snapshots = rows("withdraw_snapshot")
+    require(len(snapshots) == int(mode == "stop-snapshot"))
+    if snapshots:
+        match = re.fullmatch(rf"withdraw_snapshot ms={commit*1000} before=([0-9a-f]+)", snapshots[0])
+        require(match and int(match[1], 16) < 1 << 63)
+        reference = int(match[1], 16)
+    witness_rows = rows("withdraw_witness")
+    witnesses = {}
+    if mode == "stop-witness":
+        slots = [i for i, request in enumerate(requests) if "witness=1" in request]
+        require(slots[-1] == commit-1 and len(slots) == len(witness_rows))
+        for i, line in zip(slots, witness_rows):
+            match = re.fullmatch(rf"withdraw_witness ms={i*1000} before=([0-9a-f]+)", line)
+            require(match and int(match[1], 16) < 1 << 63)
+            witnesses[i] = line
+            reference = int(match[1], 16)
+    else:
+        require(not witness_rows)
     schedule = {}
     if delay is not None:
         for i in range(commit, END):
             full_delay = 250 if mode in EARLY_MODES else 750 if mode == "stop-wait-fixed" else 500
             sent = i*1000 + (delay or (full_delay if sizes[i] else 900))
+            if mode in LOCAL_MODES and sizes[i]:
+                snapshot = None
+                while not replies[i].arrival or replies[i].arrival > sent:
+                    line = next(polls, "")
+                    poll = re.fullmatch(rf"withdraw_growth id={i+1} ms={sent} prior=(-?\d+) before=([0-9a-f]+) "
+                                        r"cache=(-?\d+) now=([0-9a-f]+)", line)
+                    require(poll)
+                    prior, before, cache, now = int(poll[1]), int(poll[2], 16), int(poll[3]), int(poll[4], 16)
+                    require(valid_cache(prior) and valid_cache(cache) and (before | now) < 1 << 63)
+                    if slot <= i < slot + len(mappings):
+                        require(prior == mappings[i-slot][2])
+                    require(not (snapshots or witnesses) or before == reference)
+                    require(snapshot is None or snapshot == (prior, before))
+                    snapshot = prior, before
+                    observed.setdefault(i, []).append(line)
+                    wait = prior >= 0 and prior & 0x1ff and cache == -1 and not (now & ~before)
+                    if not wait or sent == i*1000 + 750:
+                        final_cache[i], final_routes[i] = cache, now
+                        break
+                    sent += 25
             if mode == "stop-wait" and sizes[i] and sent >= promotion:
                 while not replies[i].arrival or replies[i].arrival > sent:
-                    poll = re.fullmatch(rf"withdraw_wait id={i+1} ms={sent} peer={mappings[0][1]} hop=(\d+)",
-                                        next(polls, ""))
+                    line = next(polls, "")
+                    observed.setdefault(i, []).append(line)
+                    poll = re.fullmatch(rf"withdraw_wait id={i+1} ms={sent} peer={mappings[0][1]} hop=(\d+)", line)
                     require(poll and int(poll[1]) in (mappings[0][1], survivor, 0xfffe))
                     if int(poll[1]) != 0xfffe or sent == i*1000 + 750:
                         final_hop[i] = int(poll[1])
@@ -133,35 +180,46 @@ def check(log, size, mode, control=None):
     expected = list(schedule)
     summary = [] if delay is None else [f"retry delay_ms={delay} attempts={len(expected)}"]
     require(rows("retry ") == summary)
-    frames = []
-    if mixed:
-        next_id = END + 1
-        for i, request in enumerate(requests):
-            if "admit=1" in request:
-                frames.append(f"withdraw_frame id={i+1} bytes={sizes[i]}")
-            if i in schedule:
-                frames.append(f"withdraw_frame id={next_id} bytes={sizes[i]}")
-                next_id += 1
-    require(rows("withdraw_frame") == frames)
     repeats, sends, routes = rows("repeat "), rows("resend "), rows("retry_route ")
     require(len(repeats) == len(sends) == len(routes) == len(expected) <= 15)
     refreshes = rows("withdraw_refresh")
     require(len(refreshes) == (len(expected) if mode in REFRESH_MODES else 0))
-    if refreshes:
-        require(rows("withdraw_refresh", "retry_route ", "resend ") ==
-                [line for group in zip(refreshes, routes, sends) for line in group])
+    if mixed:
+        events = []
+        retry = 0
+        for i, request in enumerate(requests):
+            if i == commit:
+                events.append(rows("withdraw ")[0])
+                events.extend(snapshots)
+            if i in witnesses:
+                events.append(witnesses[i])
+            events.append(request)
+            if "admit=1" in request:
+                events.append(f"withdraw_frame id={i+1} bytes={sizes[i]}")
+            events.extend(observed.get(i, []))
+            if i in schedule:
+                if refreshes:
+                    events.append(refreshes[retry])
+                events.extend((routes[retry], sends[retry], f"withdraw_frame id={END+retry+1} bytes={sizes[i]}"))
+                retry += 1
+        require(rows("withdraw ", "withdraw_snapshot", "withdraw_witness", "return_probe ", "withdraw_frame", "withdraw_wait", "withdraw_growth", "withdraw_refresh",
+                     "retry_route ", "resend ") == events)
+    else:
+        require(not rows("withdraw_frame"))
     extra = {}
     for j, i in enumerate(expected):
         rid = END + j + 1
         sent = schedule[i]
         send = re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=(-?\d+) b=-?\d+", sends[j])
         require(send)
+        if i in final_cache:
+            require(int(send[1]) == final_cache[i])
         if refreshes:
             action = re.fullmatch(rf"withdraw_refresh id={i+1} ms={sent} prior=(-?\d+) after=(-?\d+)", refreshes[j])
             require(action)
             prior, after = map(int, action.groups())
             # The low nine bits identify a child. Bit nine is reserved.
-            require(prior in (-2, -1) or (0 <= prior < 0xfc00 and not prior & 0x200))
+            require(valid_cache(prior))
             require(after == int(send[1]) == (-1 if prior >= 0 and prior & 0x1ff else prior))
         if sent < promotion:
             route = re.fullmatch(rf"retry_route id={rid} child=(\d+) survivor=(\d+)", routes[j])
@@ -169,8 +227,11 @@ def check(log, size, mode, control=None):
         else:
             route = re.fullmatch(rf"retry_route id={rid} peer=(\d+) survivor=(\d+) link=(-1|0|1) hop=(\d+)", routes[j])
             require(route and int(route[1]) == mappings[0][1] and int(route[4]) in (int(route[1]), int(route[2]), 0xfffe))
+            if i in final_routes:
+                require(bool(final_routes[i] & (1 << (int(route[1]) >> 10))) == (int(route[4]) != 0xfffe))
             if i in final_hop:
                 require(int(route[2]) == survivor and int(route[4]) == final_hop[i])
+        require(int(route[2]) == survivor)
         match = re.fullmatch(rf"repeat id={rid} parent={i+1} arrival_ms=(\d+) via=([A-]) peer_ms=(-1|\d+)", repeats[j])
         require(match)
         arrival, peer = int(match[1]), int(match[3])

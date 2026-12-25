@@ -344,6 +344,9 @@ int main(int argc, char **argv)
                          !strcmp(transit, "stop-adaptive") || !strcmp(transit, "stop-refresh") ||
                          !strcmp(transit, "stop-early") || !strcmp(transit, "stop-refresh-early") ||
                          !strcmp(transit, "stop-wait") ||
+                         !strcmp(transit, "stop-growth") ||
+                         !strcmp(transit, "stop-snapshot") ||
+                         !strcmp(transit, "stop-witness") ||
                          !strcmp(transit, "stop-wait-fixed") ||
                          !strcmp(transit, "stop-retry-250") || !strcmp(transit, "stop-retry-500") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
