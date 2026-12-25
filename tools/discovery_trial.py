@@ -5,6 +5,7 @@ from bisect import bisect_right
 from ipaddress import IPv6Address, IPv6Network
 import json
 from pathlib import Path
+import re
 import socket
 import time
 
@@ -139,8 +140,69 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             "goodbye_minus_estimated_expiry_ms": (goodbye - deadline) / 10**6}
 
 
+def verify_off(lines, times, query, peer):
+    """Bracket a quiet Ethernet browse with live bench and disabled proxy samples."""
+    from split_trial import status
+    from studio_samples import COMMAND, unique, validate_exchange
+    from studio_service import remaining_ms
+
+    rows = [json.loads(line, object_pairs_hook=unique) for line in lines]
+    commands = ("lab srp status", COMMAND, COMMAND, "lab srp status")
+    require(len(rows) == len(commands), "expected four disabled-phase exchanges")
+    previous = None
+    for row, command in zip(rows, commands):
+        validate_exchange(row, command, rows[0], previous)
+        previous = row
+    opening, before, after, closing = rows
+    require(times[0] < opening["start_ns"] and before["end_ns"] < query
+            and query + 10 * SECOND <= after["start_ns"] and closing["end_ns"] < times[1],
+            "disabled samples do not bracket the quiet browse")
+    port = re.search(r"\bport=([1-9][0-9]{0,4})\b", opening["reply"])
+    require(port and int(port[1]) <= 65535, "invalid disabled SRP port")
+    # DNS counters can advance during the Thread-only test. Even a transient
+    # socket open, unicast transmission or dropped packet changes other rows.
+    def snapshot(row):
+        lines = [s.strip() for s in row["reply"].splitlines() if s.strip()]
+        return status(row["reply"], int(port[1]), False, True).dns, lines[2:]
+
+    first, previous_mdns = snapshot(opening)
+    last, current_mdns = snapshot(closing)
+    require(previous_mdns == current_mdns and all(a <= b for a, b in zip(first, last)),
+            "disabled session changed")
+
+    deadlines = []
+    for row in (before, after):
+        reply = row["reply"].replace("\r\n", "\n").removesuffix("\n")
+        record = re.fullmatch(
+            r"bench\._demo\._udp\.default\.service\.arpa\.\n    deleted: false\n"
+            r"    subtypes: \(null\)\n    port: 12345\n    priority: 0\n    weight: 0\n"
+            r"    ttl: ([1-9][0-9]{1,2})\n    lease: 180\n    key-lease: 900\n"
+            r"([^\n]+)\n([^\n]+)\n    TXT: \[v=31\]\n    host: lab-node\.default\.service\.arpa\.\n"
+            r"    addresses: \[([0-9a-fA-F:]+)\]\nDone", reply)
+        require(record and 30 <= int(record[1]) <= 180, "wrong disabled bench registration")
+        try:
+            address = IPv6Address(record[4])
+        except ValueError:
+            raise ValueError("invalid disabled bench address") from None
+        require(address == peer, "wrong disabled bench address")
+        lease = remaining_ms(record[2], "lease", 180)
+        key = remaining_ms(record[3], "key-lease", 900)
+        require(key - lease == 720_000 and row["start_ns"] + lease * 10**6 > after["end_ns"],
+                "disabled registration does not cover the browse")
+        deadlines.append((row["start_mono_ns"] + lease * 10**6, row["end_mono_ns"] + lease * 10**6))
+    # Allow 10 ms for clock drift and millisecond rounding. A renewal must
+    # grant a full lease at some point since the opening service sample.
+    tolerance = 10_000_000
+    (early, late), (new_early, new_late) = deadlines
+    require(max(early, new_early) <= min(late, new_late) + tolerance
+            or new_late + tolerance >= before["start_mono_ns"] + 180 * SECOND,
+            "inconsistent disabled lease deadline")
+    return dict(verified_server_exchanges=2, verified_status_exchanges=2,
+                quiet_ms=(after["start_ns"] - query) / 10**6)
+
+
 def verify(frames, times, router, browser, address, *, native_startup=False, leases=None, studio_ttl=None,
-           local_edit=False):
+           local_edit=False, off_lines=None):
     require(len(times) == len(PHASES), "missing trial markers")
     require(router != browser and router.is_link_local and browser.is_link_local,
             "need distinct link-local router and browser")
@@ -313,6 +375,9 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
         if studio_ttl is not None:
             report["studio"]["verified_service_ttl_s"] = studio_ttl
         report["scope"] = "Ethernet mDNS records and sampled studio server lease"
+    if off_lines is not None:
+        report["off"] = verify_off(off_lines, times, probes["off"], address)
+        report["scope"] += " with sampled live bench registration and disabled proxy"
     if native_startup:
         require(advertised is not None and advertised < first_browse,
                 "on: missing complete unsolicited advertisement before browse")
@@ -353,12 +418,12 @@ def check_link(stream, endpoints):
     return link_senders(stream, endpoints)[0]
 
 
-def verify_capture(stream, times, router, browser, address, *, leases=None, studio_ttl=None):
+def verify_capture(stream, times, router, browser, address, *, leases=None, studio_ttl=None, off_lines=None):
     """Bind link-local evidence to one captured Ethernet segment."""
     from mdns_pcap import packets
     check_link(stream, (router, browser))
     return verify(packets(stream), times, router, browser, address, leases=leases, studio_ttl=studio_ttl,
-                  local_edit=True)
+                  local_edit=True, off_lines=off_lines)
 
 
 def main():
@@ -373,6 +438,7 @@ def main():
     check = commands.add_parser("check")
     check.add_argument("timeline", type=Path)
     check.add_argument("capture", type=Path)
+    check.add_argument("--off-log", type=Path, help="timed disabled proxy and bench server exchanges")
     check.add_argument("--require-early-update", action="store_true",
                        help="require the replacement SRV and TXT before the first update probe")
     evidence = check.add_mutually_exclusive_group()
@@ -405,7 +471,8 @@ def main():
                 with args.studio_log.open() as raw:
                     leases, studio_ttl = replay(raw, args.peer, times, peer_lines=peer_lines)
             report = verify_capture(capture, times, args.router, args.browser, args.peer,
-                                    leases=leases, studio_ttl=studio_ttl)
+                                    leases=leases, studio_ttl=studio_ttl,
+                                    off_lines=args.off_log.read_text().splitlines() if args.off_log else None)
             if args.require_early_update:
                 require(report["update_wire"]["both_before_probe"], "missing SRV or TXT before update probe")
             if args.studio_log:

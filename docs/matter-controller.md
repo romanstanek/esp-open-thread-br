@@ -974,6 +974,13 @@ and retain one registration and no subscription after shutdown.
 Only the firmware clocks advance to expiry. The test does not measure
 physical sleep, a five-minute wait or the timing of real wake intervals.
 
+The macOS LocalOnly restart test pauses a lookup between SRV and AAAA
+and republishes the same instance and hostname at a new address.
+Rechecking SRV after AAAA rejects the old port when it changed and
+accepts an address-only change. A fresh lookup resolves the replacement
+in both cases. This exercises the system daemon with a simulated Thread
+client. Physical Matter commissioning and Ethernet discovery remain open.
+
 On macOS, `transit` also runs `--lit-proxy`. After pairing, B goes
 offline. The test clears only the virtual light's cached controller
 address. A fresh controller publishes on LocalOnly. After its socket,

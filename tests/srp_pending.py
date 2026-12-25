@@ -10,7 +10,8 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False, expiry=False, missed=0):
+def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False, expiry=False, missed=0,
+          reclaim=False):
     mode = "--pending" if immediate else "--deferred"
     assert not fixed or returning
     if returning:
@@ -22,13 +23,19 @@ def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False
     if missed:
         assert expiry and missed in (1, 2, 3)
         mode = "--pending-missed" if missed == 3 else f"--pending-miss{missed}"
+    if reclaim:
+        assert missed == 3
+        mode = "--pending-reclaim"
     command = [build / "openbr-srp-handoff", mode]
     if ttl == 60:
         command.append("--ttl-60")
     output = subprocess.check_output(command,
                                      env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
     ending = "expiry" if expiry else "withdrawal"
-    assert output.splitlines()[-1] == f"PASS  service edit across power loss, two observers, UDP and {ending}"
+    if reclaim:
+        assert output.splitlines()[-1] == "PASS  expired service reclaimed through stale caches, UDP and withdrawal"
+    else:
+        assert output.splitlines()[-1] == f"PASS  service edit across power loss, two observers, UDP and {ending}"
     row, = [line for line in output.splitlines() if line.startswith("pending ")]
     result = {key: int(value) for key, value in (field.split("=") for field in row.split()[1:])}
     assert result["immediate"] == immediate and result["delivered"] == (2 if immediate else 1)
@@ -72,6 +79,16 @@ def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False
         assert result["settle"] <= 15000 and result["settle"] % 100 == 0
     else:
         assert not waits
+    if reclaim:
+        row, = [line for line in output.splitlines() if line.startswith("reclaim ")]
+        match = re.fullmatch(r"reclaim remaining=(\d+) expired=(\d+) drops=3 restart_ms=5000 committed=(\d+) "
+                             r"warm=(\d+) cold=(\d+) warm_stale=(\d+) cold_stale=(\d+) "
+                             r"warm_mixed=0 cold_mixed=0", row)
+        assert match
+        remaining, expired, commit, warm, cold, stale, other = map(int, match.groups())
+        assert 0 < commit <= 30000 and all(v % 100 == 0 for v in (commit, warm, cold))
+        assert warm == stale + 100 and cold == other + 100
+        return dict(result, remaining=remaining, expired=expired, drops=3), (commit, warm, cold)
     leases = [line for line in output.splitlines() if line.startswith("expiry ")]
     if expiry:
         line, = leases

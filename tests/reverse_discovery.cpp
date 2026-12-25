@@ -154,7 +154,8 @@ int main(int argc, char **argv)
     VerifyOrQuit(argc == 1);
 #else
     int resultFd = -1;
-    if (argc == 3 && !strcmp(argv[1], "--matter-local")) {
+    const bool pauseLookup = argc == 3 && !strcmp(argv[1], "--matter-local-pause");
+    if (pauseLookup || (argc == 3 && !strcmp(argv[1], "--matter-local"))) {
         // Upstream unit logs include queried labels. Export only the
         // verified synthetic endpoint after client and proxy teardown.
         resultFd = dup(STDOUT_FILENO);
@@ -197,9 +198,10 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
     if (resultFd >= 0) {
         MatterLookup lookup = {};
-        MacMatterLookup(client, argv[2], lookup);
+        bool consistent = MacMatterLookup(client, argv[2], lookup, pauseLookup ? resultFd : -1);
         FinalizeTest();
         VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
+        if (!consistent) return 3;
         return dprintf(resultFd, "RESOLVED %s %u\n", lookup.ip, static_cast<unsigned>(lookup.port)) < 0;
     }
     if (argc == 3 && !strcmp(argv[1], "--mac-local")) {

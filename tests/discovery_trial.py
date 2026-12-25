@@ -1,7 +1,13 @@
 """Offline physical discovery trial using a synthetic Ethernet capture."""
 from io import BytesIO
 from ipaddress import IPv6Address
+import json
+from pathlib import Path
+import runpy
 from struct import pack
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from test_mdns_pcap import frame, header, record
@@ -48,6 +54,80 @@ def capture(change, extra=()):
         change(raw, t, source)
         data.extend(record(raw, sec=t))
     return BytesIO(data)
+
+
+class Disabled(unittest.TestCase):
+    def setUp(self):
+        status = """srp state=running owned=1 port=53531 mode=unicast hosts=1 services=1
+dnssd_success=4 dnssd_srp=4 dnssd_name_error=0 dnssd_failure=0
+mdns enabled=0 owned=0 bound=0 listening=0 tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
+mdns_lwip bound=0 open=0 socket=0 opened=0 open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0 released=1
+mdns_required=0"""
+        reply = runpy.run_path(str(Path(__file__).with_name("studio_service.py")))["reply"]
+
+        def bench(ms):
+            return reply(ms, PEER).replace("studio.", "bench.").replace("12347", "12345").replace("v=33", "v=31")
+
+        self.rows = []
+        for ms, answer in ((1100, status), (1500, bench(170000)), (12000, bench(159500)),
+                           (12500, status.replace("=4", "=7"))):
+            start = ms * 10**6
+            end = start + 100_000_000
+            self.rows.append(dict(command="lab srp status" if answer.startswith("srp ") else "ot srp server service",
+                                  reply=answer, start_ns=start, end_ns=end, start_mono_ns=start, end_mono_ns=end))
+
+    def replay(self, rows):
+        return trial.verify_capture(capture(lambda *_: None), TIMES, ROUTER, BROWSER, PEER,
+                                    off_lines=map(json.dumps, rows))
+
+    def test_off_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            markers, pcap, log = (Path(tmp) / name for name in ("times", "trial.pcap", "off.jsonl"))
+            markers.write_text("".join(f"{p} {t}\n" for p, t in zip(trial.PHASES, TIMES)))
+            pcap.write_bytes(capture(lambda *_: None).getvalue())
+            log.write_text("".join(json.dumps(row) + "\n" for row in self.rows))
+            command = [sys.executable, trial.__file__, "check", markers, pcap, str(ROUTER), str(BROWSER), str(PEER)]
+            self.assertNotIn("off", json.loads(subprocess.check_output(command)))
+            result = subprocess.check_output(command + ["--off-log", log], text=True)
+            self.assertNotIn(str(PEER), result)
+            self.assertEqual(json.loads(result)["off"], dict(verified_server_exchanges=2,
+                             verified_status_exchanges=2, quiet_ms=10000))
+
+    def test_disabled_lease_deadlines(self):
+        def closing(lease, key):
+            rows = self.rows.copy()
+            rows[2] = dict(rows[2], reply=rows[2]["reply"].replace("159.500", lease).replace("879.500", key))
+            return self.replay(rows)
+
+        for lease, key in (("1.500", "721.500"), ("168.000", "888.000")):
+            with self.subTest(lease=lease), self.assertRaisesRegex(ValueError, "lease deadline"):
+                closing(lease, key)
+        closing("179.000", "899.000")
+
+    def test_wrong_session_or_service(self):
+        for i, old, new in ((0, "services=1", "services=0"), (3, "opened=0", "opened=1"),
+                            (3, "released=1", "released=0"), (3, "53531", "53532"),
+                            (3, "tx=0", "tx=1"), (3, "tx_unicast=0", "tx_unicast=1"),
+                            (1, "v=31", "v=32"), (2, "12345", "12346"),
+                            (2, str(PEER), "fd00:1::43"), (1, "false", "true")):
+            rows = self.rows.copy()
+            rows[i] = dict(rows[i], reply=rows[i]["reply"].replace(old, new))
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                self.replay(rows)
+        row = self.rows[1]
+        row["reply"] = row["reply"].replace("170.000", "10.600").replace("890.000", "730.600")
+        with self.assertRaisesRegex(ValueError, "does not cover"):
+            self.replay(self.rows)
+
+    def test_missing_or_late_observations(self):
+        for rows in (self.rows[:-1], self.rows + self.rows[-1:], self.rows[::-1]):
+            with self.assertRaises(ValueError):
+                self.replay(rows)
+        for i, offset in ((0, -100_000_000), (1, 400_000_000), (2, -1), (3, 400_000_000)):
+            rows = self.rows.copy()
+            rows[i] = {k: v + offset if k.endswith("_ns") else v for k, v in rows[i].items()}
+            with self.subTest(index=i), self.assertRaisesRegex(ValueError, "bracket"):
+                self.replay(rows)
 
 
 class Trial(unittest.TestCase):

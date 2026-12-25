@@ -372,6 +372,15 @@ python3 tools/discovery_trial.py browse en0 fe80::2
 | `control` | Register the control below | Probe after registration settles |
 | `cleanup` | Remove the control host and key | Keep recording through the goodbye sequence |
 
+To verify the disabled phase with `discovery_trial.py check --off-log private/off.jsonl`,
+record four JSONL exchanges with `studio_samples.timed_exchange` between
+`off` and `on`. Run `lab srp status` and `ot srp server service`, issue
+the wired browse, wait at least ten seconds, then repeat the commands in
+reverse order. Each exchange must finish in under a second, with at most
+12 seconds between completions. The check requires disabled mDNS and a
+live bench v1 lease covering the browse. A changed deadline must be
+consistent with a fresh 180-second renewal.
+
 For the positive control after silent loss, use the same peer.
 
 ```text

@@ -2111,6 +2111,18 @@ not establish that the service is still discoverable. Repeat with
 This test models shared loss on a simulated LAN. It does not measure
 how frequently the physical network loses withdrawal announcements.
 
+### Reclaim after lost goodbyes
+
+`python3 tests/srp_reclaim.py build-ot-radio build-ot-srp-retry --sweep`
+simulates dropping all three goodbyes after v2 expires. Five seconds
+later the same client key registers v3 on the pinned survivor with port
+12347 and changed TXT. Across 100 seeds per build, both caches switched
+in the same 100 ms sample as commit. Commit took 100–600 ms (median
+300 ms) on stock and 100–500 ms (median 200 ms) on the retry build.
+No mixed or missing samples appeared over 180 seconds. Thread-local UDP
+from both simulated gateways and withdrawal passed. This experiment
+leaves automatic server selection and physical LAN forwarding untested.
+
 ### Ethernet UDP after discovery
 
 The `wired` scenario uses the same shared OMR and continuous observer.

@@ -1,4 +1,4 @@
-enum class EditReturn { None, AfterDelivery, Fixed, Expiry, MissOne, MissTwo, MissedGoodbye };
+enum class EditReturn { None, AfterDelivery, Fixed, Expiry, MissOne, MissTwo, MissedGoodbye, Reclaim };
 
 struct EditCacheTrace {
     RefreshTrace warm, cold;
@@ -18,10 +18,12 @@ struct EditCacheTrace {
     }
 };
 
+struct EditExpiry { unsigned remaining, expired; };
+
 // Stop only SRP renewal. Both gateways and the publisher's Thread
 // interface stay up, so disappearance does not depend on route loss.
-static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const ServerReturn &recovery,
-                       const Ip6::SockAddr &replacement, EditCacheTrace *trace)
+static EditExpiry ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const ServerReturn &recovery,
+                             const Ip6::SockAddr &replacement, EditCacheTrace *trace, bool reclaim)
 {
     auto &client = peer.Get<Srp::Client>();
     auto *ot = &second.GetInstance();
@@ -73,6 +75,15 @@ static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const S
             VerifyOrQuit(!lease(true));
         }
         VerifyOrQuit(expired ? !Live(second, 2) : elapsed <= remaining);
+        if (reclaim && expired) {
+            VerifyOrQuit(Complete(2) && fresh.ptr && fresh.srv == Port(2) && fresh.txt == 2 && fresh.aaaa);
+            if (elapsed == expired + 5000) {
+                sim.SetInfraIfImpairmentHook(nullptr);
+                VerifyOrQuit(trace && trace->packets == 3 && trace->warm.goodbyes == 15 &&
+                             trace->cold.goodbyes == 15 && !lease(true));
+                return {remaining, expired};
+            }
+        }
         if (trace && expired) {
             trace->warm.Sample(elapsed, ptr, srv, txt, aaaa);
             trace->cold.Sample(elapsed, fresh.ptr, fresh.srv, fresh.txt, fresh.aaaa);
@@ -107,6 +118,7 @@ static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const S
     }
     printf("expiry remaining=%u expired=%u warm_clear=%u cold_clear=%u\n",
            remaining, expired, warmClear, coldClear);
+    return {remaining, expired};
 }
 
 // A publisher changes port and TXT while the original SRP server is offline.
@@ -118,8 +130,9 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
 {
     const bool returning = mode != EditReturn::None;
     unsigned missed = mode == EditReturn::MissOne ? 1 : mode == EditReturn::MissTwo ? 2 :
-                      mode == EditReturn::MissedGoodbye ? 3 : 0;
-    const bool fixedReturn = mode == EditReturn::Fixed || mode == EditReturn::Expiry || missed;
+                      (mode == EditReturn::MissedGoodbye || mode == EditReturn::Reclaim) ? 3 : 0;
+    const bool expire = mode == EditReturn::Expiry || missed;
+    const bool fixedReturn = mode == EditReturn::Fixed || expire;
     auto &client = peer.Get<Srp::Client>();
     auto selected = [&](const Ip6::SockAddr &server) {
         return client.IsRunning() && client.GetServerAddress() == server;
@@ -272,9 +285,55 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
         }
         printf("departure settle_ms=%u\n", settle);
     }
-    if (mode == EditReturn::Expiry || missed) {
-        ExpireEdit(sim, peer, first, second, recovery, replacement, missed ? &trace : nullptr);
-    } else {
+    const bool reclaim = mode == EditReturn::Reclaim;
+    EditExpiry expiry{};
+    if (expire) expiry = ExpireEdit(sim, peer, first, second, recovery, replacement, missed ? &trace : nullptr, reclaim);
+    if (reclaim) {
+        // Reuse the same client's key and pin the survivor so server
+        // selection cannot mask a failed cache replacement.
+        latestVersion = 3;
+        UpdateService(client, service, value, 3);
+        const auto successes = client.GetCounters().mSuccess;
+        SuccessOrQuit(client.Start(replacement));
+        struct Cache {
+            unsigned resolved = 0, stale = 0, mixed = 0;
+            void Sample(unsigned ms, bool updated, bool old, bool complete)
+            {
+                if (resolved) VerifyOrQuit(updated);
+                else if (updated) resolved = ms;
+                else if (old) stale += 100;
+                else if (complete) mixed += 100;
+            }
+        } warmCache, coldCache;
+        unsigned reclaimed = 0;
+        for (unsigned ms = 100; ; ms += 100) {
+            sim.AdvanceTime(100);
+            VerifyOrQuit(selected(replacement) && !Live(first) && Advertised(peer, replacement) &&
+                         Advertised(peer, recovery.restored) &&
+                         otThreadGetPartitionId(&peer.GetInstance()) == recovery.partition);
+            if (!reclaimed && Live(second, 3)) {
+                auto *h = otSrpServerGetNextHost(ot, nullptr);
+                uint16_t len;
+                auto *data = otSrpServerServiceGetTxtData(otSrpServerHostGetNextService(h, nullptr), &len);
+                VerifyOrQuit(grant(second) == keyLease && len == 4 && !memcmp(data, "\003v=3", 4));
+                reclaimed = ms;
+            }
+            if (reclaimed) VerifyOrQuit(Live(second, 3));
+            warmCache.Sample(ms, Complete(3), Complete(2), ptr && srv && txt && aaaa);
+            coldCache.Sample(ms, cold(3), cold(2), fresh.ptr && fresh.srv && fresh.txt && fresh.aaaa);
+            if (reclaimed && warmCache.resolved && coldCache.resolved && client.GetCounters().mSuccess > successes) {
+                if (ms >= Max(warmCache.resolved, coldCache.resolved) + 180000) break;
+            } else VerifyOrQuit(ms < 30000);
+        }
+        Deliver(sim, second, peer, 3);
+        Deliver(sim, first, peer, 3);
+        VerifyOrQuit(Complete(3) && cold(3) && selected(replacement) && Live(second, 3) && !Live(first));
+        printf("reclaim remaining=%u expired=%u drops=%u restart_ms=5000 committed=%u warm=%u cold=%u "
+               "warm_stale=%u cold_stale=%u warm_mixed=%u cold_mixed=%u\n",
+               expiry.remaining, expiry.expired, trace.packets, reclaimed, warmCache.resolved, coldCache.resolved,
+               warmCache.stale, coldCache.stale, warmCache.mixed, coldCache.mixed);
+    }
+    if (!expire || reclaim) {
         SuccessOrQuit(client.RemoveHostAndServices(true));
         sim.AdvanceTime(15000);
     }

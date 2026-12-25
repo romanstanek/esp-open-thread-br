@@ -47,7 +47,7 @@ void MatterResult(DNSServiceRef ref)
     DNSServiceRefDeallocate(ref);
 }
 
-void MacMatterLookup(Dns::Client &client, const char *label, MatterLookup &lookup)
+bool MacMatterLookup(Dns::Client &client, const char *label, MatterLookup &lookup, int pauseFd)
 {
     const char *hex = "0123456789ABCDEF";
     VerifyOrQuit(strlen(label) == 33 && strspn(label, hex) == 16 && label[16] == '-' &&
@@ -72,6 +72,10 @@ void MacMatterLookup(Dns::Client &client, const char *label, MatterLookup &looku
     VerifyOrQuit(sStartTxtResolverInfo.ServiceInstanceMatches(label) && sStartTxtResolverInfo.ServiceTypeMatches(kType));
     Text(sStartTxtResolverInfo.mCallback, label, 120, kInfraIfIndex, &lookup.txt, 1);
     VerifyOrQuit(sStartIp6AddrResolverInfo.HostNameMatches(host));
+    if (pauseFd >= 0) {
+        // Test barrier between the two independent LocalOnly observations.
+        VerifyOrQuit(dprintf(pauseFd, "ADDRESS\n") == 8 && getchar() == 'A');
+    }
     VerifyOrQuit(!DNSServiceQueryRecord(&ref, 0, kScope, lookup.host, kDNSServiceType_AAAA,
                                         kDNSServiceClass_IN, MatterAddress, &lookup));
     MatterResult(ref);
@@ -92,5 +96,13 @@ void MacMatterLookup(Dns::Client &client, const char *label, MatterLookup &looku
     // Return the client's answer, after checking the entire translation.
     VerifyOrQuit(inet_ntop(AF_INET6, &info.mHostAddress, lookup.ip, sizeof(lookup.ip)));
     lookup.port = info.mPort;
+
+    // A publisher can restart under the same operational name and host
+    // between SRV and AAAA. Never export a stale port with a new address.
+    MatterLookup current = {};
+    memcpy(current.service, lookup.service, sizeof(current.service));
+    VerifyOrQuit(!DNSServiceResolve(&ref, 0, kScope, label, kType, "local.", MatterService, &current));
+    MatterResult(ref);
+    return current.port == lookup.port && !strcmp(current.host, lookup.host);
 }
 } // namespace

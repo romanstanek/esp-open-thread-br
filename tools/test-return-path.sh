@@ -189,6 +189,7 @@ python3 tests/matter_mlr.py "$build"
 python3 tests/matter_outage.py "$build"
 python3 tests/srp_return_measurements.py
 python3 tests/srp_pending.py "$build"
+if [[ $radio == ON ]]; then python3 tests/srp_reclaim.py "$build"; fi
 python3 tests/srp_handoff.py "$build"
 python3 tests/srp_grant_age.py "$build" --seeds 5
 python3 tests/srp_grant_age_controls.py "$build"

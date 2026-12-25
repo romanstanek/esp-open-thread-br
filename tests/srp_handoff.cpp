@@ -17,7 +17,7 @@ using namespace ot::Nexus;
 #include "srp_refresh.hpp"
 
 static bool wired, rejectOriginal;
-static unsigned expectedTtl;
+static unsigned expectedTtl, latestVersion = 2;
 static Ip6::Address address, resolvedAddress;
 static unsigned Port(unsigned version) { return wired ? 5540 : 12344 + version; }
 static bool ptr, aaaa;
@@ -81,16 +81,18 @@ static void Observe(Node &node, bool independent = false)
     }};
     otMdnsSrvResolver service{label, type, 1, [](otInstance *observer, const otMdnsSrvResult *r) {
         if (expectedTtl && r->mTtl) VerifyOrQuit(r->mTtl == expectedTtl);
-        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mPort == Port(2));
-        if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
-        (observer == fresh.instance ? fresh.srv : srv) = r->mTtl ? r->mPort : 0;
+        auto &port = observer == fresh.instance ? fresh.srv : srv;
+        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mPort >= Port(2) && r->mPort >= port);
+        if (r->mTtl) VerifyOrQuit((r->mPort >= Port(1) && r->mPort <= Port(latestVersion)) && !strcmp(r->mHostName, host));
+        port = r->mTtl ? r->mPort : 0;
     }};
     otMdnsTxtResolver text{label, type, 1, [](otInstance *observer, const otMdnsTxtResult *r) {
         if (expectedTtl && r->mTtl) VerifyOrQuit(r->mTtl == expectedTtl);
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
-                                 (r->mTxtData[3] == '1' || r->mTxtData[3] == '2'));
-        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mTxtData[3] == '2');
-        (observer == fresh.instance ? fresh.txt : txt) = r->mTtl ? r->mTxtData[3] - '0' : 0;
+                                 r->mTxtData[3] >= '1' && r->mTxtData[3] <= '0' + latestVersion);
+        auto &version = observer == fresh.instance ? fresh.txt : txt;
+        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mTxtData[3] >= '2' && r->mTxtData[3] >= '0' + version);
+        version = r->mTtl ? r->mTxtData[3] - '0' : 0;
     }};
     otMdnsAddressResolver ip{host, 1, [](otInstance *observer, const otMdnsAddressResult *r) {
         if (expectedTtl && r->mAddressesLength) VerifyOrQuit(r->mAddresses[0].mTtl == expectedTtl);
@@ -185,14 +187,14 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
     SuccessOrQuit(otUdpClose(&peer.GetInstance(), &listener));
 }
 
-static void UpdateService(Srp::Client &client, Srp::Client::Service &service, uint8_t &value)
+static void UpdateService(Srp::Client &client, Srp::Client::Service &service, uint8_t &value, unsigned version = 2)
 {
     SuccessOrQuit(client.ClearService(service));
     // OpenThread stores an internal "appended" flag in mLease. Restore
     // the default lease request before AddService interprets it as seconds.
     service.mLease = 0;
-    value = '2';
-    service.mPort = Port(2);
+    value = '0' + version;
+    service.mPort = Port(version);
     SuccessOrQuit(client.AddService(service));
 }
 
@@ -423,6 +425,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--pending-miss1")) edit = EditReturn::MissOne;
     if (argc == 2 && !strcmp(argv[1], "--pending-miss2")) edit = EditReturn::MissTwo;
     if (argc == 2 && !strcmp(argv[1], "--pending-missed")) edit = EditReturn::MissedGoodbye;
+    if (argc == 2 && !strcmp(argv[1], "--pending-reclaim")) edit = EditReturn::Reclaim;
     bool pending = edit != EditReturn::None || ((argc == 2 || shortTtl) && !strcmp(argv[1], "--pending"));
     bool deferred = (argc == 2 || shortTtl) && !strcmp(argv[1], "--deferred");
     bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
@@ -602,7 +605,8 @@ int main(int argc, char **argv)
         VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other);
         VerifyOrQuit(events.beforeSwitch == events.timeouts);
         printf("edit early=%u timeouts=%u switch_ms=%u\n", unsigned(early), events.timeouts, selection.elapsed);
-        puts(edit >= EditReturn::Expiry ? "PASS  service edit across power loss, two observers, UDP and expiry"
+        if (edit == EditReturn::Reclaim) puts("PASS  expired service reclaimed through stale caches, UDP and withdrawal");
+        else puts(edit >= EditReturn::Expiry ? "PASS  service edit across power loss, two observers, UDP and expiry"
                                        : "PASS  service edit across power loss, two observers, UDP and withdrawal");
         return 0;
     }

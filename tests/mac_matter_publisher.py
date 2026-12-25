@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 import secrets
+import signal
 from select import select
 import struct
 from subprocess import PIPE, Popen, run
@@ -93,13 +94,17 @@ def check(binary, shutdown):
     service = b"_matter._tcp.local."
     target = host.encode() + b".local."
     full = instance.encode() + b"." + service
-    records = {
-        "service": (service, PTR, wire(full)),
-        "subtype": (b"_I" + fabric.encode() + b"._sub." + service, PTR, wire(full)),
-        "endpoint": (full, SRV, struct.pack("!HHH", 0, 0, port) + wire(target)),
-        "address": (target, AAAA, address.packed),
-        "text": (full, TXT, b"\0"),
-    }
+
+    def expected_records(address, port):
+        return {
+            "service": (service, PTR, wire(full)),
+            "subtype": (b"_I" + fabric.encode() + b"._sub." + service, PTR, wire(full)),
+            "endpoint": (full, SRV, struct.pack("!HHH", 0, 0, port) + wire(target)),
+            "address": (target, AAAA, address.packed),
+            "text": (full, TXT, b"\0"),
+        }
+
+    records = expected_records(address, port)
     if shutdown == "quit":
         line = f"{instance} {host} {address} {port}\n"
         early_eof(binary, line)
@@ -155,13 +160,7 @@ def check(binary, shutdown):
                         active.remove(label)
                 events.clear()
 
-    with ExitStack() as stack:
-        for label, (name, kind, _) in records.items():
-            ref = Ref()
-            if dns.DNSServiceQueryRecord(c.byref(ref), 0, LOCAL_ONLY, name, kind, 1, reply, None):
-                raise RuntimeError("LocalOnly query failed for " + label)
-            stack.callback(dns.DNSServiceRefDeallocate, ref)
-            readers[dns.DNSServiceRefSockFD(ref)] = (ref, label)
+    def cycle(stop):
         with Popen([binary, "--local-only"], stdin=PIPE, stdout=PIPE) as publisher:
             try:
                 publisher.stdin.write(f"{instance} {host} {address} {port}\n".encode())
@@ -169,19 +168,37 @@ def check(binary, shutdown):
                 if not select([publisher.stdout], [], [], 8)[0] or os.read(publisher.stdout.fileno(), 64) != b"READY\n":
                     raise RuntimeError("missing publisher readiness")
                 wait(True)
-                if shutdown == "quit":
+                if resolve(instance) != dict(type="udp", ip=str(address), port=port):
+                    raise RuntimeError("fresh lookup disagrees with LocalOnly observers")
+                if stop == "quit":
                     # A conflicting AAAA must fail before another service appears.
                     conflict(binary, f"{instance} {host} fd11::3 {port}\n")
                     publisher.stdin.write(b"quit\n")
                     publisher.stdin.flush()
+                elif stop == "kill":
+                    publisher.kill()
                 else:
                     publisher.stdin.close()
-                if publisher.wait(timeout=5):
+                if publisher.wait(timeout=5) != (-signal.SIGKILL if stop == "kill" else 0):
                     raise RuntimeError("publisher shutdown failed")
                 wait(False)
             finally:
                 if publisher.poll() is None:
                     publisher.kill()
+
+    with ExitStack() as stack:
+        for label, (name, kind, _) in records.items():
+            ref = Ref()
+            if dns.DNSServiceQueryRecord(c.byref(ref), 0, LOCAL_ONLY, name, kind, 1, reply, None):
+                raise RuntimeError("LocalOnly query failed for " + label)
+            stack.callback(dns.DNSServiceRefDeallocate, ref)
+            readers[dns.DNSServiceRefSockFD(ref)] = (ref, label)
+        cycle(shutdown)
+        if shutdown == "kill":
+            # Keep every observer open across the loss and reuse the service and host names.
+            address, port = IPv6Address("fd5a:33b4:1701:2::3"), 5551
+            records = expected_records(address, port)
+            cycle("EOF")
 
 
 def resolve(instance):
@@ -214,10 +231,13 @@ def resolve(instance):
         finally:
             dns.DNSServiceRefDeallocate(ref)
 
-    srv = lookup(instance.encode() + b"._matter._tcp.local.", SRV)
+    service = instance.encode() + b"._matter._tcp.local."
+    srv = lookup(service, SRV)
     if srv[:4] != bytes(4) or not re.fullmatch(rb"\x0c[0-9a-fA-F]{12}\x05local\x00", srv[6:]):
         raise ValueError("unexpected controller target")
     ip = IPv6Address(lookup(srv[7:19] + b".local.", AAAA))
+    if lookup(service, SRV) != srv:
+        raise ValueError("controller target changed during address lookup")
     return dict(type="udp", ip=str(ip), port=int.from_bytes(srv[4:6], "big"))
 
 
@@ -226,6 +246,7 @@ if __name__ == "__main__":
         print(json.dumps(resolve(sys.stdin.readline().strip())))
         sys.exit(0)
     check_wired()
-    for mode in ("quit", "EOF"):
+    for mode in ("quit", "EOF", "kill"):
         check(Path(sys.argv[1]).resolve(), mode)
     print("PASS  Synthetic wired preflight, startup EOF, Matter LocalOnly PTR, fabric subtype, SRV, TXT, AAAA and withdrawal on quit and EOF")
+    print("PASS  LocalOnly observers and fresh lookups followed the same Matter identity to a new address and port after publisher loss")
