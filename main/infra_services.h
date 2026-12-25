@@ -79,10 +79,6 @@ bool infra_btmf_on(otInstance *ot)
 #endif
 
 #ifdef LAB_SRP_MDNS
-// Both native proxies require a running InfraIf. This is separate from
-// enabling the routing manager, which must stay disabled in manual mode.
-static uint32_t discovery_index;
-
 void infra_mdns_off(otInstance *ot)
 {
     follow.state = FOLLOW_OFF;

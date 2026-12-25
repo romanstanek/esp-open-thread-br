@@ -395,6 +395,9 @@ static void prefer_gateway(otInstance *ot, bool qualified)
 
 #ifdef LAB_SRP_MDNS
 static struct lab_follow follow; // OT lock
+// Both native proxies require a running InfraIf. This is separate from
+// enabling the routing manager, which must stay disabled in manual mode.
+static uint32_t discovery_index;
 #endif
 
 // Called under the OT lock. Let the manager send its withdrawal before
