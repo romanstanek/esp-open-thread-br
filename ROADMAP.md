@@ -1134,6 +1134,12 @@ the primary timing assumption only. Those trials had no simultaneous
 secondary stream. Measure the combined nine-request and nine-reply
 window and confirm the second path on an independent tap on hardware.
 
+On 25 December the retained `a261523` replay found all 96 simulated
+secondary exchanges in flight with a timely primary exchange through
+the survivor. The [tap analysis](FAILOVER-PLAN.md#verify-steering-and-simultaneous-peer-paths-on-the-tap)
+now distinguishes this from alternating requests. The earlier physical
+logs cannot establish simultaneous exchanges.
+
 The [post-stop check](FAILOVER-PLAN.md#verify-both-peers-after-staged-withdrawal)
 now requires two timely final primary replies and three full-size
 replies from the other peer through the survivor. All 72 additional
@@ -1288,6 +1294,12 @@ found eight with P4 as survivor. After both withdrawal and the observed
 gateway change, P4 counted 115 requests and 115 replies with no denials.
 These records predate the interruption. The Mac still selected MP10
 for both peers at the subsequent read-only route check.
+
+A [fresh observer rehearsal](docs/health.md#compare-passive-route-observations)
+matched the Darwin interface index and all six prefix lookups to
+MP10. The original soak's 213 uncovered windows all preceded the first
+round bracketed by the event observer. No traffic was redirected to
+P4 and its current transit remains unverified.
 
 The development runner now compares saved radio preflight boot IDs
 with live opening polls when supplied with `status_dir`. Simulated

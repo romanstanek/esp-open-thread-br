@@ -2077,6 +2077,16 @@ concurrent sends and the next primary send. Polls 13 and 18 can
 straddle individual packets. Check their separate nine-request and
 nine-reply delta without assigning particular packets to a counter.
 
+The scheduled trains can alternate even when both use the survivor.
+`concurrent_secondary_seqs` lists secondary exchanges that were in
+flight with at least one primary exchange in slots 14–18 on the same
+Ethernet tap. Both exchanges must use the survivor in both directions
+and finish in under one second on the host and tap. Their request-to-reply
+intervals must overlap for positive time. Touching endpoints do not
+count. Each secondary contributes at most once to the campaign total
+`concurrent_secondary_replies`. This diagnostic does not change the
+scheduled path requirement or prove overlap on the radio.
+
 `stale_forwarding` lists primary sequences with a successful reply
 using the departing gateway in either direction when the request
 started more than 100 ms after stop acknowledgement. The summary

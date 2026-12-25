@@ -10,7 +10,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from handoff_taps import survivor_window, inspect_edge, inspect_restoration, inventory, low_through_stop, review_taps, withdrawal_counts
+from handoff_taps import (concurrent_secondary, survivor_window, inspect_edge, inspect_restoration,
+                          inventory, low_through_stop, review_taps, withdrawal_counts)
 from handoff_peers import BOARDS, build_directory, digest
 from qualify_fleet import SCOPE
 from handoff_rotation import MODES, RESTORE_FILES, review_campaign, schedule
@@ -121,6 +122,7 @@ class CampaignTap(unittest.TestCase):
             self.assertEqual(window["final_streak"], 13 if staged else 14)
             self.assertEqual(window["final_start_seq"], 23 if staged else 10)
         self.assertEqual(result["staged_overlap_on_survivor"], 24)
+        self.assertEqual(result["concurrent_secondary_replies"], 96)
         self.assertEqual(result["staged_low_rio_before_overlap"], 24)
         self.assertEqual(result["stale_forwarding"], 24)
         self.assertEqual(result["secondary_replies"], 96)
@@ -140,6 +142,7 @@ class CampaignTap(unittest.TestCase):
         self.assertEqual(json.loads(output), result)
         for key, row in result["events"].items():
             self.assertEqual(row["secondary_replies"], 4 if key.startswith("staged") else 0)
+            self.assertEqual(row["concurrent_secondary_seqs"], [0, 1, 2, 3] if key.startswith("staged") else None)
             self.assertEqual(row["post_stop_replies"], 3 if key.startswith("staged") else 0)
             self.assertEqual(row["first_new_request"], 10)
             self.assertEqual(row["preflight_paths"], {"old->old": 3})
@@ -574,6 +577,25 @@ class CampaignTap(unittest.TestCase):
         self.assertFalse(observed(early, (16*second, 30, 24)))
         self.assertTrue(observed(early, (16*second-1, 30, 24)))
 
+    def test_concurrent_secondary(self):
+        first = dict(seq=14, sent_ns=14_000_000_000, rtt_ns=40_000_000, host_rtt_us=40_000,
+                     request="new", reply="new")
+        second = dict(first, seq=0, sent_ns=0)
+        origin = 10**18
+        start = origin + first["sent_ns"]
+        for skew in (-50_000_000, -40_000_000, 40_000_000, 50_000_000):
+            self.assertEqual(concurrent_secondary([first], origin, [second], start + skew), [])
+        for skew in (-39_999_999, 0, 39_999_999):
+            self.assertEqual(concurrent_secondary([first], origin, [second], start + skew), [0])
+        for change in (dict(request="old"), dict(reply="old"), dict(reply=None, rtt_ns=None),
+                       dict(host_rtt_us=1_000_000), dict(rtt_ns=1_000_000_000), dict(rtt_ns=0)):
+            self.assertEqual(concurrent_secondary([dict(first, **change)], origin, [second], start), [])
+            self.assertEqual(concurrent_secondary([first], origin, [dict(second, **change)], start), [])
+        # A long secondary can overlap adjacent primary exchanges.
+        next_ping = dict(first, seq=15, sent_ns=15_000_000_000)
+        long_ping = dict(second, rtt_ns=990_000_000, host_rtt_us=990_000)
+        self.assertEqual(concurrent_secondary([first, next_ping], origin, [long_ping], start + 20_000_000), [0])
+
     def test_steering_and_overlap(self):
         def replay(updates, switch=10):
             path = self.root / "steering.pcap"
@@ -593,6 +615,7 @@ class CampaignTap(unittest.TestCase):
         row = replay(((11000, 3),), switch=15)
         self.assertTrue(row["low_rio_before_overlap"])
         self.assertFalse(row["overlap_on_survivor"])
+        self.assertEqual(row["concurrent_secondary_seqs"], [1, 2, 3])
         self.assertTrue(row["guard_on_survivor"])
 
     def test_secondary_tap(self):
@@ -707,6 +730,7 @@ if __name__ == "__main__":
             assert result["uninterrupted_after_stop"] == 24
             assert result["stale_forwarding"] == 24
             assert result["secondary_replies"] == 96
+            assert result["concurrent_secondary_replies"] == 96
             assert result["post_stop_replies"] == 72
             assert result["withdrawal_counts"]["immediate"]["old_requests_after"] == 24
             assert result["withdrawal_counts"]["staged"]["old_requests_after"] == 0

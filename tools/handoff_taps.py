@@ -56,6 +56,20 @@ def low_through_stop(advertisements, steer, first, command):
     return expiry is not None and expiry > command
 
 
+def concurrent_secondary(primary, primary_start, secondary, secondary_start):
+    """Secondary sequences in flight with a timely survivor exchange on the same tap."""
+    def intervals(probes, origin):
+        for p in probes:
+            if p["request"] == p["reply"] == "new" and subsecond(p):
+                start = origin + p["sent_ns"]
+                yield p["seq"], start, start + p["rtt_ns"]
+
+    first = list(intervals(primary, primary_start))
+    # Count each secondary at most once. A shared boundary has no positive overlap.
+    return [seq for seq, start, end in intervals(secondary, secondary_start)
+            if any(max(start, left) < min(end, right) for _, left, right in first)]
+
+
 def survivor_window(probes, withdrawal_ns, ack_ns):
     """Use primary sends after both withdrawal and the stop ACK clock margin."""
     boundary = max(withdrawal_ns, ack_ns + 100_000_000)
@@ -199,7 +213,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             for p in probes if p["reply"] is None]
     stale = [p["seq"] for p in probes if window["first"] + p["sent_ns"] > ack + 100_000_000
              and p["reply"] is not None and "old" in (p["request"], p["reply"])]
-    guard = overlap = low = None
+    guard = overlap = low = concurrent = None
     if mode == "staged":
         if secondary:
             first = min(observed["first"], window["first"] + probes[14]["sent_ns"])
@@ -207,12 +221,14 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             low = low_through_stop(window["advertisements"], steer, first, command)
             overlap = all(p["request"] == p["reply"] == "new" and subsecond(p)
                           for p in probes[14:19])
+            concurrent = concurrent_secondary(probes[14:19], window["first"], extra["probes"], observed["first"])
         guard = all(p["request"] == p["reply"] == "new" and subsecond(p) and
                     window["first"] + p["sent_ns"] + p["rtt_ns"] < command for p in probes[18:22])
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
                 and (mode != "staged" or subsecond(p)) for p in probes[-2:])
     return dict(survivor_window=survivor_window(probes, ra["observed_ns"], ack - window["first"]),
                 stale_forwarding=stale, overlap_on_survivor=overlap, low_rio_before_overlap=low,
+                concurrent_secondary_seqs=concurrent,
                 first_new_request=small["first_new_request"], changes=small["changes"],
                 secondary_replies=secondary_replies, post_stop_replies=post_stop_replies,
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
@@ -324,6 +340,7 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
         final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
         stale_forwarding=sum(len(e["stale_forwarding"]) for e in events.values()),
         staged_overlap_on_survivor=sum(e["overlap_on_survivor"] is True for e in events.values()),
+        concurrent_secondary_replies=sum(len(e["concurrent_secondary_seqs"] or []) for e in events.values()),
         staged_low_rio_before_overlap=sum(e["low_rio_before_overlap"] is True for e in events.values()),
         staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),
         withdrawal_counts={mode: withdrawal_counts(row for key, row in events.items() if key.startswith(mode + "/"))

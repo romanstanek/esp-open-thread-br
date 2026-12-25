@@ -2480,6 +2480,13 @@ routes covered 5,547 stable mesh windows and left 213 uncovered.
 Both failed rounds had stable observed windows. Interface-index
 verification was unavailable.
 
+Replaying the two streams separately placed all the uncovered windows
+at the beginning. The table bracketed rounds 2–5,759. The routing
+socket bracketed rounds 213–5,759. Neither stream had an uncovered
+window after its first covered round. Both losses therefore occurred
+inside the common observation period. The missing interface index in
+the legacy table still limits this result.
+
 The original campaign stopped at strict replay. The separate clock
 retry monitor rejected changed inputs before examining eligibility.
 Five monitored analysis files changed during development. The
@@ -2906,6 +2913,37 @@ counters can overlap across different outcomes.
 
 #### Compare passive route observations
 
+Start both observers before the first round. For a new run, record
+`started = time.time()` immediately before launching the table observer,
+start the routing socket once the first table sample is complete and
+wait for a heartbeat. Have the owner check both private files before
+starting the workload. Use the expected lab OMR and unscoped link-local
+gateway from the inventory. The following function only reads the logs.
+
+```python
+import socket
+from soak_routes import observer_preflight
+
+observer_preflight(table_path, events_path, started=started,
+                   prefix=omr, gateway=expected_gateway, interface="en0",
+                   index=socket.if_nametoindex("en0"))
+```
+
+The latest table sample must be at most three seconds old and the
+heartbeat at most 15 seconds old. The check rejects ended captures,
+conflicting lookups, mutations, a different interface index and
+unexpected gateways. It checks startup only. Keep both observers
+running past the final round and verify coverage on replay.
+
+On 25 December the four USB serial identities matched the inventory
+without opening a console. In a read-only rehearsal on `en0`, preflight
+found 12 table samples and one heartbeat. The completed capture had
+28 samples spanning 27.640 seconds, with a maximum gap of 1.040 seconds.
+Three local route lookups for each saved peer selected MP10. All six
+events matched the surrounding table samples and the interface index.
+Darwin returned prefix records, so the event stream alone cannot tell
+the two peers apart. No ping or withdrawal was attempted.
+
 When the Mac runs one `route get` before each two-ping command, compare
 the validated wired observations with the passive route table and routing
 socket logs from the same Mac. Omit `--progress` for a finished run.
@@ -2950,6 +2988,9 @@ the recorded completion of both mesh commands. This window includes
 collector overhead. Both passive logs must bracket it strictly.
 A stable window has one unchanged sampled gateway, no observed route
 mutation and no conflicting GET. A missing bracket is uncovered.
+`mesh_coverage.table` and `mesh_coverage.events` give each observer's
+covered and uncovered counts and first and last covered round (zero
+based, null when empty). Coverage includes unstable windows.
 `mesh_losses` includes each failed direction, the window classification
 and the preceding lookup class for each wired pair. The wired lookup
 classes apply to the whole command. The `by_sequence` arrays separately

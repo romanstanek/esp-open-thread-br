@@ -11,8 +11,9 @@ from operator import itemgetter
 from pathlib import Path
 import re
 from runpy import run_path
+import time
 
-from route_events import summarize
+from route_events import INTERVAL, summarize
 from soak_probes import STAMP, check_stamp, latency_summary, wired_pair
 from soak_report import MODES, report, require, timeline
 
@@ -21,10 +22,13 @@ AT = itemgetter("at")
 SKEW = 0.005
 
 
+def brackets(stream, start, end):
+    return stream[0]["at"] < start and stream[-1]["at"] > end
+
+
 def table_window(samples, rows, start, end):
     """Require strict observation on both sides and one unchanged sampled gateway."""
-    if not (samples[0]["at"] < start and rows[0]["at"] < start and
-            min(samples[-1]["at"], rows[-1]["at"]) > end):
+    if not (brackets(samples, start, end) and brackets(rows, start, end)):
         return "uncovered", None
     left = bisect_left(samples, start, key=AT) - 1
     right = bisect_right(samples, end, key=AT)
@@ -37,6 +41,31 @@ def table_window(samples, rows, start, end):
 def matching_get(event, gateway):
     return (event["kind"] == "get" and not event["error"] and event["interface_match"]
             and event["gateway"] == gateway and event["flags"] & 3 == 3 and not event["flags"] & 0x1008)
+
+
+def observer_preflight(table, events, *, started, prefix, gateway, interface, index, clock=time.time):
+    """Check fresh observer evidence before round zero. No lookup or console access."""
+    with table.open() as source:
+        samples = ROUTES["read_samples"](source)
+    with events.open() as source:
+        rows = ROUTES["read_samples"](source)
+    ROUTES["continuity"](samples)
+    summary = summarize(rows, samples)
+    first = samples[0]
+    require(summary["interface_index_verified"] and first["interface_index"] == index
+            and first["interface"] == interface and first["prefix"] == str(prefix),
+            "unexpected observer link")
+    require(started <= first["at"] <= rows[0]["at"] and not summary["ended"],
+            "observers outside this launch")
+    require(all(s["gateways"] == [str(gateway)] for s in samples)
+            and IPv6Address(gateway).is_link_local, "unexpected sampled gateway")
+    require(all(row["kind"] == "heartbeat" or matching_get(row, str(gateway)) for row in rows[1:]),
+            "route event during startup")
+    beat = next((row["at"] for row in reversed(rows) if row["kind"] == "heartbeat"), None)
+    now = clock()
+    require(beat is not None and 0 <= now - beat <= INTERVAL + 5 and rows[-1]["at"] <= now
+            and 0 <= now - samples[-1]["at"] <= 3, "missing or stale observer samples")
+    return dict(samples=len(samples), heartbeats=sum(r["kind"] == "heartbeat" for r in rows))
 
 
 def classify(samples, rows, peer, start, sent, end):
@@ -202,6 +231,9 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
     for event in result["probes"].get("mesh_losses", []):
         losses[event["round"]].append({"p": "p4_to_mp10", "m": "mp10_to_p4"}[event["direction"]])
     windows, contexts = Counter(), []
+    # Bracketing only. A covered window may still show a route change.
+    coverage = {name: dict(covered=0, uncovered=0, first_round=None, last_round=None)
+                for name in ("table", "events")}
     incomplete = []
     groups, spacing, slow = defaultdict(list), defaultdict(list), []
     for pair in pairs:
@@ -226,8 +258,17 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
                 lookups = {}
             lookups[pair.board] = kind
             if pair.board == "waveshare":
-                window = mesh_window(samples, rows, max(pair.received.values()).timestamp(),
-                                     rounds[pair.index].timestamp())
+                finish = rounds[pair.index].timestamp()
+                window = mesh_window(samples, rows, end, finish)
+                for name, source in (("table", samples), ("events", rows)):
+                    stats = coverage[name]
+                    if brackets(source, end, finish):
+                        if stats["first_round"] is None:
+                            stats["first_round"] = pair.index
+                        stats["last_round"] = pair.index
+                        stats["covered"] += 1
+                    else:
+                        stats["uncovered"] += 1
                 windows[window] += 1
                 for direction in losses.get(pair.index, ()):
                     contexts.append(dict(round=pair.index, direction=direction, wired_lookups=lookups,
@@ -260,7 +301,7 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
     if diagnose_loss:
         require(sum(windows.values()) == len(rounds) and len(contexts) == sum(map(len, losses.values())),
                 "mesh context mismatch")
-        output.update(mesh_windows=windows, mesh_losses=contexts)
+        output.update(mesh_windows=windows, mesh_losses=contexts, mesh_coverage=coverage)
     if diagnose_wired:
         require(sum(counts.values()) + len(incomplete) == 2 * len(rounds)
                 and 2 * sum(counts.values()) + len(incomplete) == result["probes"]["wired_replies"],
