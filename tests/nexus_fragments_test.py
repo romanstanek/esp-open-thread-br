@@ -1,7 +1,7 @@
 """Synthetic controls for the timed Nexus fragment evidence validator."""
 import unittest
 
-from nexus_fragments import validate
+from nexus_fragments import validate, verify_snapshot
 
 
 DROP = ("fragment mode=drop reply=0 tag=30242 offset=112 attempts=16 affected=16 tx=14 exhausted=1 "
@@ -40,6 +40,16 @@ class FragmentEvidence(unittest.TestCase):
                         validate(evidence(mode, reply, **{key: 1-int(fields[key])}), mode, reply)
                 with self.subTest(mode=mode, reply=reply), self.assertRaises(ValueError):
                     validate(row, mode, 1-reply)
+
+    def test_timeout_history(self):
+        row = validate(DROP, "drop", 0)
+        text = f"first_sent_ms=4294967295\nfrag_timeouts total=1 entries=r{2256:08x}007b0001{30242:04x}0070"
+        verify_snapshot(text, row, 0)
+        for bad in (text + "\n" + text, text.replace("=r", "=p"), text[:-1] + "8",
+                    text.replace("007b", "007c"), text.replace("0001", "0002"),
+                    text.replace("4294967295", "4294967294"), text.replace("total=1", "total=0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_snapshot(bad, row, 0)
 
     def test_wrong_loss_mechanism(self):
         for mode in MODES:

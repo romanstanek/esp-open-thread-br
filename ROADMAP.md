@@ -304,8 +304,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 44 hours 40 minutes, 537 health samples covered
-21,439 of 21,440 wired replies and 10,719 of 10,720 mesh replies.
+zero-loss check. After 45 hours 10 minutes, 543 health samples covered
+21,679 of 21,680 wired replies and 10,839 of 10,840 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -327,6 +327,23 @@ gateway traces alongside MAC counters in the next isolated pair.
 Physical round 5347 had a late Waveshare reply at 1,085.029 ms.
 Both replies arrived in order and all four IP error counters stayed
 flat on both transmit and receive.
+
+All four incremental Backbone TMF images now include
+[`lab fragtimeouts`](docs/health.md#recording-full-size-reassembly-timeouts).
+The recorder matched all 600 reassembly expirations and stayed empty
+in the other 600 timed Nexus trials. The same per-seed observations
+and timings held with and without the recorder. Synthetic 48-hour
+replays used 577 polls per board and the new ELF layouts to distinguish
+a request expiry on Waveshare from a reply expiry on MP10. Both
+remained disqualified. The retained `b42886d` fleet still replayed
+without fragment coverage. The new ELF SHA-256 prefixes are
+`93362981cf0868bb` (S3), `bad40df979a0ba9f` (Waveshare),
+`33b9d3ced12593a5` (MP10) and `ad9372003948b4d3` (P4).
+No board was flashed. The live run lacks this diagnostic.
+The first host suite run stopped at the upstream SRP pending-name
+conflict check after a 1,057 ms jitter draw exceeded its 1,000 ms
+wait. Controlled replay confirmed both conflict rejections and
+removal. A full rerun passed with the original assertion unchanged.
 
 In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.

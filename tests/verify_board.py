@@ -962,7 +962,8 @@ class VerifyBoardTests(unittest.TestCase):
                     with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
                         check([row, {"file": "/tests/" + name}], nm, enabled)
                 for name in ("echo_queue_start", "echo_queue_push", "echo_queue_depth", "echo_queue_wakes",
-                             "echo_queue_drain", "echo_queue_force_wake", "host_echo_lwip"):
+                             "echo_queue_drain", "echo_queue_force_wake", "host_echo_lwip",
+                             "echo_queue_push_sized", "wired_peer_start", "wired_peer_echo", "wired_peer_finish"):
                     with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
                         check([row], nm + f"00234567 t {name}\n", enabled)
             generated.write_bytes(b"stale")
@@ -973,6 +974,67 @@ class VerifyBoardTests(unittest.TestCase):
             shared.write_bytes(b"queue observer")
             generated.symlink_to(shared)
             with self.assertRaisesRegex(SystemExit, "echo queue source"):
+                check([unit])
+
+    @patch.object(verify_mod, "FRAG_TIMEOUT_SHA256", hashlib.sha256(b"fragment observer").hexdigest())
+    def test_frag_timeout_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            (project / "boards").mkdir()
+            build = project / "build-btmf-s3"
+            build.mkdir()
+            generated = build / "frag_timeouts.cpp"
+            unit = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/src/core/thread/mesh_forwarder.cpp"}
+            record = "00123456 T lab_frag_timeout_record\n"
+            show = "00123478 T lab_frag_timeout_print\n"
+            hooks = record + show
+
+            def check(rows, nm=hooks, enabled=True):
+                verify_mod.verify_frag_timeout(build, json.dumps(rows), nm, enabled)
+
+            module = project / "boards/btmf.cmake"
+            module.write_text('include("echo_queue.cmake")\n')
+            self.assertFalse(verify_mod.frag_timeout_project(project))
+            check([stock], "")
+            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
+                check([stock], record)
+            module.write_text('include("frag_timeouts.cmake")\n')
+            self.assertTrue(verify_mod.frag_timeout_project(project))
+            check([stock], "", False)
+            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
+                check([stock], "")
+            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
+                check([unit])
+            generated.write_bytes(b"fragment observer")
+            check([unit])
+            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/frag_timeouts.cpp"}],
+                         [{"file": "/other.cpp", "command": "cc frag_timeouts.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "fragment timeout source"):
+                    check(rows)
+            for line in (record, show):
+                for replacement in ("", line * 2, line.replace(" T ", " t "), line.replace(" T ", " D ")):
+                    with self.subTest(symbol=line, replacement=replacement), self.assertRaisesRegex(
+                            SystemExit, line.split()[-1]):
+                        check([unit], hooks.replace(line, replacement))
+            for rows, nm in (([stock], record), ([stock], show), ([unit], "")):
+                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
+                    check(rows, nm, False)
+            for enabled, row, nm in ((False, stock, ""), (True, unit, hooks)):
+                with self.assertRaisesRegex(SystemExit, "Nexus fragment"):
+                    check([row, {"file": "/tests/wired_mesh_forwarder.cpp"}], nm, enabled)
+                for name in ("fragmentTrace", "FragmentTrace::Timeout()", "FragmentFault::Apply()",
+                             "FragmentLoss()", "WiredHost::Receive()", "WiredEcho()"):
+                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus fragment"):
+                        check([row], nm + f"00234567 t {name}\n", enabled)
+            generated.write_bytes(b"stale")
+            with self.assertRaisesRegex(SystemExit, "fragment timeout source digest"):
+                check([unit])
+            generated.unlink()
+            shared = project / "copy.cpp"
+            shared.write_bytes(b"fragment observer")
+            generated.symlink_to(shared)
+            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
                 check([unit])
 
     @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)

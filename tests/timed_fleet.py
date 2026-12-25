@@ -16,7 +16,8 @@ from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac,
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import field
-from soak_capture import QueueSampler
+from frag_timeouts import capable
+from soak_capture import FragmentSampler, QueueSampler
 from soak_echo import analyze
 from soak_fixtures import mesh
 from soak_report import report
@@ -103,6 +104,80 @@ def check_outcomes(root, builds, outcomes):
             path.write_text(original)
 
 
+def check_fragments(root, builds):
+    """Replay two distinct first-echo failures with all four console histories."""
+    images = {b: (builds / build_directory(b, True) / "open_br_ping.elf").read_bytes() for b in PROFILES}
+    if not any(capable(img) for img in images.values()):
+        return  # Retained fleet from before the reassembly observer.
+    assert all(capable(img) for img in images.values())
+    logs = {b: root / (b + ".log") for b in PROFILES}
+    timeline, wired = root / "timeline.jsonl", root / "wired.txt"
+    saved = {path: path.read_text() for path in (*logs.values(), timeline, wired)}
+    try:
+        events = list(map(json.loads, saved[timeline].splitlines()))
+        assert events[-3]["probes"] == 5759 and events[-3]["results"]["w1232"]
+        events[-3]["results"]["w1232"] = False
+        events[-1]["probe_anomalies"] = 1
+        timeline.write_text("".join(json.dumps(row) + "\n" for row in events))
+        prefix, tail = saved[wired].rsplit("PING6(", 1)
+        pair = tail.splitlines(keepends=True)
+        assert pair[0].startswith("1280=") and "icmp_seq=1" in pair[2]
+        pair[1] = pair[2].split()[0] + " Request timeout for seq 0\n"
+        pair[2] = pair[2].replace(".005759 ", ".037759 ")
+        pair[5] = pair[5].replace("2 packets received, 0.0%", "1 packets received, 50.0%")
+        pair[6] = pair[6].replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
+        wired.write_text(prefix + "PING6(" + "".join(pair))
+        for receiver, kind in (("waveshare", "r"), ("mp10", "p")):
+            for board, path in logs.items():
+                image = images[board]
+                queue = QueueSampler(board, image)
+                fragments = FragmentSampler(board, image)
+                lines, count = [], 0
+                for line in saved[path].splitlines():
+                    if line.startswith("app_elf_sha256="):
+                        opening = line
+                    if board == "mp10":
+                        line = line.replace(" replies=23040 denied=", " replies=23039 denied=")
+                    if line.startswith("health uptime_s="):
+                        begin = len(lines)
+                    lines.append(line)
+                    if not line.startswith("ot_counters "):
+                        continue
+                    frag = "frag_timeouts total=0 entries=-"
+                    if board == receiver and count == 576:
+                        lines[-1] = line.replace("ip_rx_err=0", "ip_rx_err=1")
+                        now = int(line.partition(" sample_s=")[2])
+                        stamp = ((now - 24) * 1000) % (1 << 32)
+                        frag = f"frag_timeouts total=1 entries={kind}{stamp:08x}beef0000abcd0070"
+
+                    def read(command, timeout):
+                        return {"lab health": "\n".join(lines[begin:]), "lab echoqueue": "echo_queue total=0 entries=-",
+                                "lab fragtimeouts": frag}[command]
+
+                    health = queue.poll(opening, read)
+                    lines[begin:] = fragments.collect(health, read).splitlines()
+                    assert not queue.error and not fragments.error
+                    count += 1
+                assert count == 577
+                assert sum(line.startswith("frag_timeouts ") for line in lines) == count
+                expected = count if board in ("mp10", "p4") else 0
+                assert sum(line.startswith("echo_queue ") for line in lines) == expected
+                path.write_text("\n".join(lines) + "\n")
+            result = report(root, builds, "soak", btmf=True, closed_loss=True, diagnose_wired=True)
+            assert result["diagnostic_only"] and not result["passed"] and result["health_issues"] == [receiver]
+            assert result["frag_intervals_observed"] == dict.fromkeys(PROFILES, 576)
+            loss, = result["probes"]["wired_losses"]
+            assert loss["round"] == 5759 and loss["board"] == "waveshare"
+            for board, counts in loss["interval_frag_timeouts"].items():
+                assert counts == dict(request=int(board == receiver and kind == "r"),
+                                      reply=int(board == receiver and kind == "p"))
+            assert "beef0000abcd" not in json.dumps(result)
+        print("PASS  synthetic 48-hour request and reply timeouts across 577 polls per board")
+    finally:
+        for path, original in saved.items():
+            path.write_text(original)
+
+
 def replay(root, builds, images):
     fixture = run_path(str(HERE / "soak_shortfall.py"))
     fixture["fixture"](root, root)
@@ -176,6 +251,7 @@ def replay(root, builds, images):
     assert clean["echo32_intervals_observed"] == dict.fromkeys(PROFILES, 576)
     assert clean["mac_intervals_observed"] == {k: 576 if v else 0 for k, v in extended.items()}
     assert clean["probes"]["mesh_replies"] == 11520 and clean["probes"]["wired_replies"] == 23040
+    check_fragments(root, builds)
     check_outcomes(root, builds, outcomes)
 
     path = root / "p4.log"
@@ -498,6 +574,7 @@ if __name__ == "__main__":
                 data += b" mac_unknown=%lu mac_sec=%lu"
                 data += b" router_events=%lu router_log= echo32_attempts=%lu echo32_outcomes="
                 data += b"".join(QUEUE_MARKERS)
+                data += b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
                 (folder / "open_br_ping.elf").write_bytes(data)
                 images[board] = sha256(data).hexdigest()
         replay(root, builds, images)

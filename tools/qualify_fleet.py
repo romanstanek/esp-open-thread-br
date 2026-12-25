@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import btmf_fleet
+from frag_timeouts import capable as fragment_capable
 from fleet_endurance import PROFILES, build_directory, extended_mac
 from qualify import ROOT, check_build_log, checkout, digest, git, run
 
@@ -139,6 +140,8 @@ def qualify(idf):
                     f"{board}: missing echo reply outcomes in {name}")
             require(b"\0echoqueue\0" in image and b"\0echo_queue total=%lu entries=%s\n\0" in image,
                     f"{board}: missing host echo queue diagnostic in {name}")
+            require(fragment_capable(image),
+                    f"{board}: missing fragment timeout diagnostic in {name}")
             require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
             require(all(marker in image for marker in PATH_MARKERS), f"{board}: missing path trace in {name}")
             require(RETURN_MARKER in image, f"{board}: missing return trace in {name}")

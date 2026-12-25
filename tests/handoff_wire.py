@@ -103,6 +103,17 @@ class ReturnTrace(unittest.TestCase):
 
 
 class Handoff(unittest.TestCase):
+    def pair_command(self, tmp, data, evidence):
+        tap = Path(tmp) / "pair.pcap"
+        tap.write_bytes(data)
+        cmd = [sys.executable, fixture["TOOLS"] / "handoff_wire.py", tap, str(HOST), str(PEER),
+               "--macs", *MACS, "--count", "2", "--size", "1232", "--return-router", "new"]
+        for name in ("ping", "peer_trace", "admit_trace", "return_trace"):
+            path = Path(tmp) / name
+            path.write_text(evidence[name])
+            cmd.extend(["--" + name.replace("_", "-"), path])
+        return cmd
+
     def test_late_reply_despite_peer_error(self):
         rows = timeline("AA", "AA", size=1232)
         for i, rtt in enumerate((1159, 238)):
@@ -123,14 +134,7 @@ class Handoff(unittest.TestCase):
         self.assertFalse(result["sustained"])
         self.assertEqual(result["delivered_after_peer_error"], [0])
         with tempfile.TemporaryDirectory() as tmp:
-            tap = Path(tmp) / "pair.pcap"
-            tap.write_bytes(pcap(rows))
-            cmd = [sys.executable, fixture["TOOLS"] / "handoff_wire.py", tap, str(HOST), str(PEER),
-                   "--macs", *MACS, "--count", "2", "--size", "1232", "--return-router", "new"]
-            for name in ("ping", "peer_trace", "admit_trace", "return_trace"):
-                path = Path(tmp) / name
-                path.write_text(evidence[name])
-                cmd.extend(["--" + name.replace("_", "-"), path])
+            cmd = self.pair_command(tmp, pcap(rows), evidence)
             strict = subprocess.run(cmd, text=True, capture_output=True)
             self.assertEqual((strict.returncode, strict.stdout), (2, ""))
             diagnostic = subprocess.run(cmd + ["--diagnose-peer-error"], text=True, capture_output=True, check=True)
@@ -146,7 +150,7 @@ class Handoff(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 replay(**changes)
 
-    def test_full_size_pair_first_timeout(self):
+    def first_timeout_pair(self):
         # One active gateway admits both requests. Only sequence 1 reaches
         # the peer's lwIP hook and produces a reply on the Ethernet tap.
         rows = timeline("AA", "-A", size=1232)
@@ -160,6 +164,61 @@ class Handoff(unittest.TestCase):
         ident = fixture["IDENT"]
         evidence = dict(ping=ping, peer_trace=trace(2, 2, size=1232), admit_trace=admissions(3, 1232),
                         return_router="new", return_trace=returns(2, 2, 2, ident=ident, size=1232))
+        return data, evidence
+
+    def test_fragment_timeout_pair(self):
+        data, evidence = self.first_timeout_pair()
+        ident = fixture["IDENT"]
+        prior = "r0000000101230001aaaa0030"
+        before = f"frag_timeouts total=1 entries={prior}\n"
+
+        def snapshots(kind="r", identifier=ident, seq=0, count=1):
+            entry = f"{kind}00001234{identifier:04x}{seq:04x}beef0070"
+            return before, f"frag_timeouts total={1+count} entries={prior}{entry*count}\n"
+
+        def replay(**changes):
+            return analyze(BytesIO(data), HOST, PEER, MACS, 2, 1232, **dict(evidence, **changes))
+
+        evidence["frag_snapshots"] = snapshots()
+        request = replay()
+        reply_peer = trace(3, 3, size=1232)
+        reply = replay(frag_snapshots=snapshots("p"), peer_trace=reply_peer)
+        for result, direction in ((request, "request"), (reply, "reply")):
+            self.assertTrue(result["diagnostic"])
+            self.assertFalse(result["sustained"])
+            self.assertEqual(result["fragment_timeout"], dict(direction=direction, seq=0, offset=112))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = self.pair_command(tmp, data, evidence) + ["--frag-snapshots"]
+            for name, line in zip(("before", "after"), evidence["frag_snapshots"]):
+                path = Path(tmp) / name
+                path.write_text(line)
+                cmd.append(path)
+            diagnostic = subprocess.run(cmd, text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(diagnostic.stdout), request)
+
+        ping = evidence["ping"].splitlines()
+        for changes in (dict(frag_snapshots=snapshots(identifier=ident ^ 1)),
+                        dict(frag_snapshots=(before, snapshots()[1].replace(f"{ident:04x}", ""))),
+                        dict(frag_snapshots=snapshots(seq=1)), dict(frag_snapshots=(before,)),
+                        dict(frag_snapshots=snapshots(count=0)), dict(frag_snapshots=snapshots(count=2)),
+                        dict(frag_snapshots=snapshots("p")), dict(peer_trace=reply_peer),
+                        dict(frag_snapshots=snapshots("p"), peer_trace=trace(3, 2, 1, size=1232)),
+                        dict(frag_snapshots=snapshots("p"), peer_trace=reply_peer,
+                             return_trace=returns(3, 2, 2, ident=ident, size=1232)),
+                        dict(admit_trace=admissions(2, 1232)), dict(return_router="old"),
+                        dict(diagnose_peer_error=True), dict(campaign_window={}),
+                        dict(ping=evidence["ping"].replace(".000000 Request", ".120000 Request")),
+                        dict(ping="\n".join(ping[:1] + ping[2:])), dict(ping=None),
+                        dict(peer_trace=None), dict(admit_trace=None), dict(return_trace=None)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replay(**changes)
+
+    def test_full_size_pair_first_timeout(self):
+        data, evidence = self.first_timeout_pair()
+        ident = fixture["IDENT"]
+        ping = evidence["ping"]
+        lines = ping.splitlines()
 
         def replay(**changes):
             return analyze(BytesIO(data), HOST, PEER, MACS, 2, 1232, **dict(evidence, **changes))

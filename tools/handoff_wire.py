@@ -39,6 +39,12 @@ the train. A trace needs all requests and enough elapsed time to cover
 the capture's echo traffic. Confirm alignment independently. A missing
 reply marked not_seen may have taken another path.
 
+Use --frag-snapshots BEFORE AFTER for an isolated full-size pair with
+a missing first reply. Supply the same traces as --diagnose-peer-error.
+Verify the same board and boot independently. Use peer snapshots for
+a request timeout and gateway snapshots for a reply timeout. A partial
+header cannot establish packet authenticity or the cause of expiry.
+
 Use --diagnose-peer-error only for two 1232-byte probes through the
 active new gateway with --ping and peer, admission and return traces.
 Require a timeout notice, then both replies in order despite a local
@@ -57,6 +63,7 @@ import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from frag_timeouts import decode, delta
 from handoff_preflight import scan
 from leader_wire import switched_packets
 from matter_ports import PrivateParser
@@ -377,15 +384,37 @@ def compare_withdrawal(ra, marker, sent, replies):
     )
 
 
+def match_fragment(snapshots, identifier, ping, result):
+    if (not isinstance(snapshots, (tuple, list)) or len(snapshots) != 2
+            or not all(isinstance(line, str) for line in snapshots)):
+        raise ValueError("expected two fragment timeout snapshots")
+    events = delta(*(decode(line) for line in snapshots))
+    if len(events) != 1 or events[0].identifier != identifier or events[0].seq != 0:
+        raise ValueError("expected one new timeout for the first echo")
+    event = events[0]
+    train = scan(ping, 1232)
+    first, second = result["probes"]
+    expected = "not_seen" if event.kind == "r" else "output_accepted_locally"
+    if (train.timeouts_us.keys() != {0} or train.rtts_ms.keys() != {1}
+            or abs(train.timeouts_us[0] - train.sends_us[1]) > 5000 or train.timeouts_us[0] >= train.first_reply_us
+            or first["reply"] is not None or second["reply"] != "new"
+            or result["admit_trace"]["admitted"] != [0, 1] or result["return_trace"]["seen"] != [1]
+            or first["peer_stage"] != expected):
+        raise ValueError("fragment timeout inconsistent with host or forwarding evidence")
+    return dict(direction="request" if event.kind == "r" else "reply", seq=0, offset=event.offset)
+
+
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
             diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None,
             mixed_sizes=False, admit_trace=None, return_trace=None, return_router=None,
-            diagnose_peer_error=False):
+            diagnose_peer_error=False, frag_snapshots=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if type(diagnose_peer_error) is not bool:
         raise ValueError("expected boolean peer diagnostics")
-    if diagnose_peer_error:
+    if diagnose_peer_error and frag_snapshots is not None:
+        raise ValueError("choose one pair diagnostic")
+    if diagnose_peer_error or frag_snapshots is not None:
         if (size != 1232 or count != 2 or diagnose_gaps or mixed_sizes or return_router != "new"
                 or None in (peer_trace, admit_trace, return_trace, ping)
                 or any(value is not None for value in (withdraw_ns, withdraw_router, drop_trace, campaign_window))):
@@ -483,6 +512,9 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         result["admit_trace"] = compare_admissions(admit_trace, identifier, size, probes, rejected)
     if return_trace is not None:
         result["return_trace"] = compare_returns(return_trace, return_router, identifier, size, result)
+    if frag_snapshots is not None:
+        matched = match_fragment(frag_snapshots, identifier, ping, result)
+        result.update(diagnostic=True, sustained=False, fragment_timeout=matched)
     if diagnose_peer_error:
         # An ESP wake failure can leave an enqueued packet despite an error
         # at lwIP. Keep the error visible and verify both actual deliveries.
@@ -515,6 +547,8 @@ def main():
     parser.add_argument("--admit-trace", help="survivor armed/end admission log with idle second peer")
     parser.add_argument("--return-trace", help="active gateway armed/end reply log (requires --return-router)")
     parser.add_argument("--return-router", choices=("old", "new"), help="active gateway for --return-trace")
+    parser.add_argument("--frag-snapshots", nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="two lab fragtimeouts reports bracketing a missing first full-size reply")
     parser.add_argument("--diagnose-peer-error", action="store_true",
                         help="diagnose a late first reply despite peer output error in an isolated full-size pair")
     parser.add_argument("--diagnose-gaps", action="store_true",
@@ -529,6 +563,12 @@ def main():
             if args[name] is not None:
                 with open(args[name], encoding="ascii", newline="") as trace:
                     args[name] = trace.read()
+        if args["frag_snapshots"] is not None:
+            snapshots = []
+            for path in args["frag_snapshots"]:
+                with open(path, "rb") as log:
+                    snapshots.append(log.read(256).decode("ascii"))
+            args["frag_snapshots"] = snapshots
         with open(args.pop("capture"), "rb") as stream:
             result = analyze(stream, **args)
     except (OSError, ValueError, ZoneInfoNotFoundError):

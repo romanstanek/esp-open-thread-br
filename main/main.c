@@ -52,9 +52,10 @@
 #ifdef LAB_BTMF
 #include "btmf.h"
 #include "echo_queue.h"
+#include "frag_timeouts.h"
 #include "group.h"
 #include "group_tx.h"
-#define BTMF_HELP " | btmf on/off/status | echoqueue | group [standby] ADDRESS PORT [HOST]/off/status"
+#define BTMF_HELP " | btmf on/off/status | echoqueue | fragtimeouts | group [standby] ADDRESS PORT [HOST]/off/status"
 #else
 #define BTMF_HELP ""
 #endif
@@ -187,6 +188,10 @@ static uint16_t service_port(const char *text)
 static int lab_command(int argc, char **argv)
 {
 #ifdef LAB_BTMF
+    if (argc == 2 && !strcmp(argv[1], "fragtimeouts")) {
+        lab_frag_timeout_print();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "echoqueue")) {
         lab_echo_queue_print();
         return 0;

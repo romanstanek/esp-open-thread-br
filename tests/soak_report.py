@@ -693,7 +693,47 @@ def exercise_mesh_loss(root, follow):
     assert result["probes"]["wired_replies"] == 79 and result["probes"]["mesh_replies"] == 38
     loss, = result["probes"]["wired_losses"]
     assert loss["sample_bounds"] == [1, 2] and loss["interval_forwarding"]["mp10"]["replies"] == 39
+    assert not any(result["frag_intervals_observed"].values())
+    assert all(window is None for window in loss["interval_frag_timeouts"].values())
+    # Add one peer timeout to the second closed interval. An empty
+    # report on the first two polls establishes a retained baseline.
+    elf = follow / "build-waveshare/open_br_ping.elf"
+    peer = root / "waveshare.log"
+    original_image, original_log = elf.read_bytes(), peer.read_text()
+    image = original_image + b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
+    empty = "frag_timeouts total=0 entries=-"
+    clocks = [int(t) for t in re.findall(r"health uptime_s=(\d+)", original_log)]
+    tick = (clocks[2] - 5) * 1000
+    timeout = f"frag_timeouts total=1 entries=r{tick:08x}beef0000abcd0070"
+    try:
+        reports = iter([empty, empty, timeout])
+        def append_history(match):
+            line = match[0]
+            entry = next(reports)
+            if entry == timeout:
+                line = line.replace("ip_rx_err=0", "ip_rx_err=1")
+            return line + "\n" + entry
+        rows = re.sub(r"ot_counters [^\n]+", append_history, original_log)
+        peer.write_text(rows)
+        reject(diagnostic)
+        elf.write_bytes(image)
+        rows = rows.replace(hashlib.sha256(original_image).hexdigest(), hashlib.sha256(image).hexdigest())
+        peer.write_text(rows)
+        replayed = diagnostic()
+        assert replayed["health_issues"] == ["waveshare"] and not replayed["passed"]
+        assert replayed["frag_intervals_observed"] == dict(waveshare=2, mp10=0, p4=0, s3=0)
+        loss, = replayed["probes"]["wired_losses"]
+        assert loss["interval_frag_timeouts"]["waveshare"] == dict(request=1, reply=0)
+        assert loss["interval_ip"]["waveshare"]["ip_rx_err"] == 1
+        assert replayed["probes"]["mesh_losses"][0]["interval_frag_timeouts"]["waveshare"] == dict(request=0, reply=0)
+        assert "beef0000abcd" not in json.dumps(replayed)
+        peer.write_text(rows.replace(empty + "\n", "", 1))
+        reject(diagnostic)
+    finally:
+        elf.write_bytes(original_image)
+        peer.write_text(original_log)
     print("PASS  wired loss requires matching raw ping, timeline and gateway reply deficit")
+    print("PASS  fragment histories require matching firmware and complete polls and preserve IP failure")
 
 
 with tempfile.TemporaryDirectory() as tmp:

@@ -7,15 +7,22 @@ from pathlib import Path
 import re
 from statistics import median
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from fragment_source import DIGEST, fragment_changes
-from nexus_fade import compile_trial, instrument
+from nexus_fade import HERE, compile_trial, instrument
+
+sys.path.insert(0, str(HERE.parent / "tools"))
+from frag_timeouts import Event, Snapshot, decode
 
 
 def instrument_fragments(build, temp, commands):
-    return instrument(build, temp, commands, "/core/thread/mesh_forwarder.cpp",
-                      DIGEST, fragment_changes(), header="nexus_fragment.hpp")
+    obj = temp / "frag_ring.o"
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c",
+                    HERE.parent / "main/frag_timeouts.c", "-o", obj], check=True)
+    return [instrument(build, temp, commands, "/core/thread/mesh_forwarder.cpp",
+                       DIGEST, fragment_changes(), header="nexus_fragment.hpp"), obj]
 
 
 MODES = ("clean", "once", "first", "drop", "delay", "discard")
@@ -51,6 +58,19 @@ def validate(text, mode, reply):
     return data
 
 
+def verify_snapshot(text, row, reply):
+    reports = [line for line in text.splitlines() if line.startswith("frag_timeouts ")]
+    times = re.findall(r"^first_sent_ms=([0-9]+)$", text, re.M)
+    if len(reports) != 1 or len(times) != 1 or int(times[0]) >= 2**32:
+        raise ValueError("missing fragment history or send time")
+    entries = ()
+    if row["expired"]:
+        entries = (Event("p" if reply else "r", (int(times[0]) + row["expiry"]) % 2**32,
+                         123, 1, row["tag"], row["offset"]),)
+    if decode(reports[0]) != Snapshot(len(entries), entries):
+        raise ValueError("firmware timeout history disagrees with reassembly trace")
+
+
 def run(temp, seed, mode, reply):
     result = subprocess.run([temp / "trial", "--mesh-load", "same", "serial", "b-first"],
                             cwd=temp, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
@@ -79,6 +99,7 @@ def main():
                 for mode, text in zip(MODES, trials):
                     try:
                         row = validate(text, mode, reply)
+                        verify_snapshot(text, row, reply)
                     except ValueError as error:
                         raise ValueError(f"seed={seed}: {error}") from error
                     tags.add(row["tag"])

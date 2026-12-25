@@ -70,6 +70,7 @@ class FleetQualification(unittest.TestCase):
         markers += b"\0 router_events=%lu router_log=\0"
         markers += b" echo32_attempts=%lu echo32_outcomes=\0"
         markers += b"echoqueue\0echo_queue total=%lu entries=%s\n\0"
+        markers += b"fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
         omitted = None
 
         def execute(directory, name, *command):
@@ -113,13 +114,14 @@ class FleetQualification(unittest.TestCase):
                 for name in ("open_br_ping.elf", "open_br_ping.bin"):
                     for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop", "return",
                                 "router_events", "router_log", "echo32_attempts", "echo32_outcomes",
-                                "echoqueue", "echo_queue"):
+                                "echoqueue", "echo_queue", "fragtimeouts", "frag_timeouts"):
                         omitted = board, name, key
                         directory = self.root / f"missing-{board}-{name}-{key}"
                         with self.subTest(omitted=omitted), patch.object(fleet, "EVIDENCE", directory):
                             error = {"admission": "admission trace", "peer": "path trace",
                                      "drop": "path trace", "return": "return trace",
                                      "router_events": "router history", "router_log": "router history",
+                                     "fragtimeouts": "fragment timeout", "frag_timeouts": "fragment timeout",
                                      "echoqueue": "host echo queue", "echo_queue": "host echo queue",
                                      "echo32_attempts": "echo reply outcomes", "echo32_outcomes": "echo reply outcomes"}
                             with self.assertRaisesRegex(ValueError, error.get(key, "MAC counter")):

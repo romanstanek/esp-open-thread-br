@@ -14,6 +14,8 @@ build-host/test-policy
 sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 cc -std=c11 "${sanitize[@]}" -Wall -Wextra -Werror tests/echo_queue_ring.c -o build-host/echo-queue-ring
 python3 tests/echo_queue.py --ring build-host/echo-queue-ring
+cc -std=c11 "${sanitize[@]}" -Wall -Wextra -Werror tests/frag_timeout_ring.c -o build-host/frag-timeout-ring
+python3 -B tests/frag_timeouts.py --ring build-host/frag-timeout-ring
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners
 build-host/test-listeners
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/thread_listeners.c main/thread_listeners.c main/listeners.c -o build-host/test-thread-listeners
@@ -60,6 +62,7 @@ python3 tests/soak_boot.py
 python3 tests/echo_outcomes.py
 python3 tests/soak_echo.py
 python3 tests/soak_queue.py
+python3 -B tests/soak_fragments.py
 python3 tests/soak_capture.py
 python3 tests/timed_fleet.py
 python3 tests/soak_clocks.py

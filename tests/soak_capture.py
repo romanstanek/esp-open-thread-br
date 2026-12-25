@@ -4,13 +4,13 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import snapshots
-from soak_capture import QueueSampler
+from soak_capture import FragmentSampler, QueueSampler
 from soak_queue import queue_intervals
 
 
@@ -19,6 +19,10 @@ FORMAT = b"\0echo_queue total=%lu entries=%s\n\0"
 IMAGE = COMMAND + FORMAT
 EMPTY = "echo_queue total=0 entries=-"
 PAIR = "echo_queue total=2 entries=ffff000186a0wffff0001fbd0q"
+FRAG_COMMAND = b"\0fragtimeouts\0"
+FRAG_FORMAT = b"\0frag_timeouts total=%lu entries=%s\n\0"
+FRAG_IMAGE = FRAG_COMMAND + FRAG_FORMAT
+FRAG = "frag_timeouts total=1 entries=r00001234abcd0000ffff0070"
 
 
 class Capture(unittest.TestCase):
@@ -130,6 +134,77 @@ class Capture(unittest.TestCase):
         rows = list(snapshots(lines))
         self.assertEqual(queue_intervals(lines, rows, IMAGE, 300),
                          [[(65535, 100000, "w"), (65535, 130000, "q")]])
+
+
+class FragmentCapture(unittest.TestCase):
+    def test_verified_poll(self):
+        status = "app_elf_sha256=" + sha256(FRAG_IMAGE).hexdigest()
+        for board in ("s3", "waveshare", "mp10", "p4"):
+            sampler = FragmentSampler(board, FRAG_IMAGE)
+            health = record(board, 1)
+            read = Mock(side_effect=[health, "open-br> lab fragtimeouts\r\n" + FRAG + "\r\nopen-br> "])
+            for bad in ("", status + "1", status + "\n" + status):
+                with self.assertRaises(ValueError):
+                    sampler.poll(bad, read)
+            read.assert_not_called()
+            self.assertEqual(sampler.poll(status, read), health + FRAG + "\n")
+            self.assertEqual(read.call_args_list, [call("lab health", 0.4), call("lab fragtimeouts", 0.2)])
+            self.assertIsNone(sampler.error)
+
+    def test_disabled(self):
+        health = record("s3", 1)
+        for board, image in (("unknown", FRAG_IMAGE), ("s3", IMAGE), ("mp10", FRAG_COMMAND),
+                             ("waveshare", FRAG_FORMAT), ("p4", FRAG_IMAGE[:-1])):
+            sampler = FragmentSampler(board, image)
+            read = Mock()
+            self.assertEqual(sampler.collect(health, read), health)
+            read.assert_not_called()
+            self.assertIsNone(sampler.error)
+
+    def test_shared_poll(self):
+        image = IMAGE + FRAG_IMAGE
+        status = "app_elf_sha256=" + sha256(image).hexdigest()
+        for board in ("mp10", "p4"):
+            for newline in ("\n", "\r\n"):
+                body = record(board, 1).rstrip("\n").replace("\n", newline)
+                for suffix in ("", newline, newline + "Done" + newline):
+                    read = Mock(side_effect=[body + suffix, PAIR, FRAG])
+                    queued = QueueSampler(board, image).poll(status, read)
+                    sampler = FragmentSampler(board, image)
+                    self.assertEqual(sampler.collect(queued, read), body + newline + PAIR + newline + FRAG + suffix)
+                    self.assertEqual(read.call_args_list, [call("lab health", 0.4), call("lab echoqueue", 0.2),
+                                                          call("lab fragtimeouts", 0.2)])
+                    self.assertIsNone(sampler.error)
+
+    def test_invalid_boundary(self):
+        image = IMAGE + FRAG_IMAGE
+        normal = record("p4", 1)
+        for health in ("", normal + normal, normal + FRAG, normal + EMPTY + "\n" + EMPTY,
+                       normal + PAIR[:-1], normal + "\n" + EMPTY, EMPTY + "\n" + normal):
+            sampler = FragmentSampler("p4", image)
+            read = Mock()
+            self.assertEqual(sampler.collect(health, read), health)
+            read.assert_not_called()
+            self.assertTrue(sampler.error)
+        for board, firmware in (("s3", image), ("waveshare", image), ("mp10", FRAG_IMAGE)):
+            sampler = FragmentSampler(board, firmware)
+            health = record(board, 1) + EMPTY
+            read = Mock()
+            self.assertEqual(sampler.collect(health, read), health)
+            read.assert_not_called()
+            self.assertTrue(sampler.error)
+
+    def test_failure_preserves_queue_and_recovers(self):
+        sampler = FragmentSampler("p4", IMAGE + FRAG_IMAGE)
+        health = record("p4", 1) + PAIR + "\n"
+        for response in (None, FRAG.encode(), FRAG[:-1], FRAG + "\n" + FRAG, "prompt " + FRAG,
+                         FRAG + "\nfrag_timeouts", TimeoutError(FRAG), subprocess.TimeoutExpired(FRAG, 1)):
+            read = Mock(side_effect=[response, FRAG])
+            self.assertEqual(sampler.collect(health, read), health)
+            self.assertTrue(sampler.error)
+            self.assertNotIn("abcd", sampler.error)
+            self.assertEqual(sampler.collect(health, read), health + FRAG + "\n")
+            self.assertIsNone(sampler.error)
 
 
 if __name__ == "__main__":

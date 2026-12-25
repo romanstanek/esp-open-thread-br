@@ -19,13 +19,14 @@ def instrument(build, temp, commands, suffix, digest, changes, *, header="nexus_
     data = source.read_bytes()
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"unexpected OpenThread source {suffix}")
-    if suffix == "/core/net/icmp6.cpp":
+    module = {"/core/net/icmp6.cpp": "echo_reply", "/core/thread/mesh_forwarder.cpp": "frag_timeouts"}.get(suffix)
+    if module:
         # Exercise the firmware generator before adding the independent
         # test probes and allocator fault in this disposable target.
         script = temp / "generate.cmake"
-        script.write_text('include("${MODULE}")\nopenbr_echo_reply("${INPUT}" "${OUTPUT}")\n')
-        generated = temp / "echo_reply.cpp"
-        subprocess.run(["cmake", f"-DMODULE={HERE.parent}/boards/echo_reply.cmake", f"-DINPUT={source}",
+        script.write_text('include("${MODULE}")\nopenbr_' + module + '("${INPUT}" "${OUTPUT}")\n')
+        generated = temp / (module + ".cpp")
+        subprocess.run(["cmake", f"-DMODULE={HERE.parent}/boards/{module}.cmake", f"-DINPUT={source}",
                         f"-DOUTPUT={generated}", "-P", script], check=True)
         data = generated.read_bytes()
     code = data.decode().replace('#include "instance/instance.hpp"',
@@ -121,7 +122,8 @@ extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcom
         marker = "    for (unsigned round = 0; round < 10; ++round)"
         patches = (patches[0], (marker, '#include "nexus_interval.inc"\n' + marker, 1))
     elif fragments is not None:
-        link.insert(link.index(temp / "trial.o"), fragments(build, temp, commands))
+        pos = link.index(temp / "trial.o")
+        link[pos:pos] = fragments(build, temp, commands)
         marker = "    for (unsigned round = 0; round < 10; ++round)"
         patches = (('#include "mesh_cut.hpp"', '#include "mesh_cut.hpp"\n#include "fragment_loss.hpp"', 1),
                    (marker, '    return FragmentLoss(sim, right[0]);\n' + marker, 1))

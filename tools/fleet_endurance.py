@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 
 import endurance
+from soak_fragments import fragment_intervals
 
 
 PROFILES = {"s3": "w5500", "waveshare": "w5500", "mp10": "ch390", "p4": "p4-usb"}
@@ -53,7 +54,7 @@ def extended_mac(image):
 
 
 def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
-          rcp_intervals=None, ip_intervals=None, echo_intervals=None, btmf=False):
+          rcp_intervals=None, ip_intervals=None, echo_intervals=None, frag_intervals=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -78,6 +79,14 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
             ip = [] if ip_intervals is not None else None
             echo = [] if echo_intervals is not None else None
             with log.open(encoding="utf-8", errors="replace") as lines:
+                if frag_intervals is not None:
+                    # Use the same captured records for the identity checks and
+                    # optional history. Older consoles have no fragment rows.
+                    lines = list(lines)
+                    windows = None
+                    if any("frag_timeout" in line for line in lines):
+                        rows = list(endurance.snapshots(lines, expected_elf=digest))
+                        windows = fragment_intervals(lines, rows, image, max_gap)
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
@@ -94,6 +103,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                 rcp_intervals[board] = radio
             if ip_intervals is not None:
                 ip_intervals[board] = ip
+            if frag_intervals is not None:
+                frag_intervals[board] = windows
             if echo_intervals is not None:
                 echo_intervals[board] = echo
             reports[board] = report
@@ -123,7 +134,7 @@ def main():
     args = parser.parse_args()
     try:
         result = fleet({b: getattr(args, b) for b in PROFILES}, args.build_root,
-                       args.min_span_s, args.max_gap_s, not args.allow_idle, btmf=args.btmf)
+                       args.min_span_s, args.max_gap_s, not args.allow_idle, frag_intervals={}, btmf=args.btmf)
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps(result, sort_keys=True, indent=2))

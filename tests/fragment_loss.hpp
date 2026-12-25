@@ -1,4 +1,7 @@
 #include "fragment_fault.hpp"
+#include "../main/frag_timeouts.h"
+
+extern "C" int64_t esp_timer_get_time(void) { return int64_t(Now()) * 1000; }
 
 static int FragmentLoss(Core &sim, Trial::Path &path)
 {
@@ -63,5 +66,7 @@ static int FragmentLoss(Core &sim, Trial::Path &path)
            after, fragmentTrace.expired, expiry, Partial(target), errors(target) - prev, errors(source) - other,
            txErrors(source) - txBefore, txErrors(target) - reverseBefore, otLinkGetCounters(target)->mRxErrSec - security,
            fragmentTrace.discarded);
+    printf("first_sent_ms=%u\n", first.sentAt);
+    lab_frag_timeout_print();
     return 0;
 }

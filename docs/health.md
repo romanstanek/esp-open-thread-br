@@ -2265,6 +2265,90 @@ only with the first timeout and exact singleton RTT statistics.
 The two capture cases were tested with synthetic Ethernet and
 console evidence. No such synchronized capture exists for round 5259.
 
+#### Recording full-size reassembly timeouts
+
+On candidate Backbone TMF images, `lab fragtimeouts` reads an eight-entry
+history without clearing it. The [firmware hook](../boards/frag_timeouts.cmake)
+runs when OpenThread expires a partial IPv6 datagram, after removing the
+reassembly metadata and before freeing the message. It reads 48 bytes
+only if the filled prefix contains that much data. The
+[recorder](../main/frag_timeouts.c) accepts a declared 1,280-byte
+unicast IPv6 packet with a direct ICMPv6 echo request or reply, code
+zero and an aligned incomplete offset. It stores no addresses or
+payload bytes. The number of events saturates at 4,294,967,295.
+
+The report is a single line. An empty history prints
+`frag_timeouts total=0 entries=-`. Otherwise the entries run from oldest
+to newest. Each starts with `r` for request or `p` for reply. The next
+eight hexadecimal digits give milliseconds since boot modulo 2³².
+Four digits each give the echo identifier, sequence, 6LoWPAN datagram
+tag and next expected byte offset. Keep these raw records private.
+The offline summary omits identifiers and timestamps.
+
+```sh
+python3 -B tools/frag_timeouts.py --before before.txt < after.txt
+```
+
+Verify image, board and boot continuity independently. The two files
+must each contain exactly one report line. A decreasing or saturated
+count, more than eight new events, or inconsistent retained entries
+invalidates an exact delta. With no earlier reading the tool describes
+only the retained events.
+
+For the [isolated pair](#full-size-peer-output-and-fragment-recovery),
+capture a baseline on the target peer and active gateway after warmup.
+Take the closing readings at least four seconds after the second
+request. Keep the route and trace windows stable until then. For a
+missing first reply, use `tools/handoff_wire.py` with the same Ethernet
+capture, host log, peer, admission and return traces plus
+`--frag-snapshots BEFORE AFTER` from one board. Both requests must
+have entered the new gateway. Only sequence 1 may have returned.
+The diagnostic requires a single new expiry matching the ICMP
+identifier and sequence 0. Interpret its direction as follows.
+
+| Reading source | Expired header | Peer observation for sequence 0 |
+| --- | --- | --- |
+| Target peer | Request | No request observed at lwIP |
+| Active gateway | Reply | Request received and local reply accepted |
+
+The result includes the direction and next expected offset. This is
+supporting evidence only. The partial message has no verified ICMP
+checksum, unrelated traffic can reuse the identifier, and the log
+does not establish the cause of expiry. A missing first fragment
+can leave no history at all. A direct MAC retry failure, delayed
+fragment and receiver discard can all leave a partial message.
+
+For a future soak use `FragmentSampler` from
+[soak_capture.py](../tools/soak_capture.py) on all four boards. In
+the existing single console owner, initialize it once per retained ELF with
+`fragments = FragmentSampler(board, image.read_bytes())`.
+With the queue sampler above, call `fragments.collect(health, read)`
+after successful queue sampling and before closing status. Without
+queue capture use `fragments.poll(opening, read)`. Here `read` is the
+same bounded board callback used by the queue sampler. Save the
+returned text and check `fragments.error` every time. A supported
+board adds one 200 ms read delay per poll. Do not retry a missed
+sample on a later interval.
+
+`soak_report.py` validates a complete series for each reporting board
+and lists `frag_intervals_observed`. In a slow or missing probe's
+`interval_frag_timeouts`, zero means no new matching header type in
+a covered poll interval. A null value means unavailable evidence.
+The optional reports cover each stage separately. They cannot
+establish continuity across the idle handoff or identify a particular
+probe within the poll. Health counters and optional histories have
+different read times.
+
+The 1,200 timed Nexus controls ran the firmware hook with a simulated
+clock and an independent reassembly trace. All 600 partial losses
+matched direction, time, identifier, sequence, tag and offset 112.
+All 600 other trials left the history empty, including the first
+fragment losses. Per-seed results and timing matched the previous
+run. Synthetic captures separately exercised the two directions,
+clock wrap, history rotation and rejection of incomplete records.
+The physical 23 December soak ran older firmware and cannot supply
+these records retrospectively.
+
 #### Completed wired and mesh loss diagnosis
 
 The paired-history watcher expects a single failed round. For a

@@ -293,9 +293,9 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                                               closed_loss=closed_loss, wired_losses=wired)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
-    mac, radio, ip, echo = {}, {}, {}, {}
+    mac, radio, ip, echo, fragments = {}, {}, {}, {}, {}
     health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac,
-                   rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, btmf=btmf)
+                   rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, frag_intervals=fragments, btmf=btmf)
     traces, clocks, rio, nd, control = {}, {}, {}, {}, {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -320,6 +320,12 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                        probes.get("mesh_losses", []), probes.get("wired_losses", [])):
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
+        # Console histories and health counters are polled separately.
+        # Do not infer a packet identity from a shared interval.
+        event["interval_frag_timeouts"] = {
+            board: None if windows is None or windows[i] is None else
+            dict(request=sum(e.kind == "r" for e in windows[i]), reply=sum(e.kind == "p" for e in windows[i]))
+            for board, windows in fragments.items()}
         event["interval_ip"] = {board: ip[board][i] for board in PROFILES}
         event["interval_echo32"] = {board: echo[board][i] for board in PROFILES}
         event["interval_mesh"] = mesh_observations(echo, i, per_sample, losses or {})
@@ -343,6 +349,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                 samples=len(samples), clocks=clocks, utc_span_margin_s=round(samples[-1] - samples[0] - span, 6),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
                 rio64_delta=rio, neighbor_discovery=nd,
+                frag_intervals_observed={board: sum(row is not None for row in windows or ())
+                                         for board, windows in fragments.items()},
                 echo32_intervals_observed={board: sum(row is not None for row in rows)
                                            for board, rows in echo.items()},
                 mac_intervals_observed={board: sum(row is not None for row in rows)

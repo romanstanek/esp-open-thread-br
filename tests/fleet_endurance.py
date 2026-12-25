@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # A terminal crash can occur after the last health sample without
     # another uptime reading or an observable counter reset.
     mp10 = baseline["mp10"]
+    logs["mp10"].write_text(mp10 + "frag_timeouts total=0 entries=-\n")
+    run(2)  # unsupported marker outside a health poll
+    logs["mp10"].write_text(mp10)
     prefix, closing = mp10.rsplit("app_elf_sha256=", 1)
     marker = "open-br> Guru Meditation Error: Core 1 panic'ed (PRIVATE)\n"
     logs["mp10"].write_text(marker + mp10 + "note: " + marker)
