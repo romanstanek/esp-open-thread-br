@@ -132,8 +132,9 @@ local evidence or print a plan. Physical steps require an attended bench.
   a round trip through A and 60 seconds of successful sends after A's
   advertisement. Compare A's first positive OMR route on the tap with
   its [address validation and forwarding readiness](../FAILOVER-PLAN.md#delayed-advertisements-during-recovery).
-  Record the first request via A and the first complete round trip via A
-  separately. Treat events within clock uncertainty as unordered.
+  Retain link-layer frames so replay can compare A's first transmission
+  with its uptime. Record the first request via A and the first complete
+  round trip via A separately. Treat events within clock uncertainty as unordered.
   Preserve the [six files per trial and matrix manifest](../FAILOVER-PLAN.md#replay-four-board-power-loss-and-return).
 
   ```sh

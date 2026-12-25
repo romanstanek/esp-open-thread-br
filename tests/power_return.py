@@ -44,6 +44,18 @@ def train(size, *, missing=(), survivor_only=False, count=COUNT):
     return rows
 
 
+def premature_return(size, polls):
+    # Move A's boot later and swap two egress paths. The RIO, final
+    # roles, all packet totals and host timings stay unchanged.
+    lines = polls.copy()
+    lines[4] = lines[4].replace("_s=130", "_s=120").replace("02m10s", "02m00s")
+    rows = train(size)
+    for seq, old, new in ((40, B, A), (100, A, B)):
+        stamp, frame = rows[seq, 1]
+        rows[seq, 1] = stamp, frame.replace(old, new, 1)
+    return rows, lines
+
+
 def log(size, *, missing=(), count=COUNT):
     text = capture(size, BASE//S % 86400 - 43200 + 260, [None if i in missing else 25 for i in range(count)])
     return text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).replace("hlim=254", "hlim=62")
@@ -235,6 +247,37 @@ class Return(unittest.TestCase):
         for index in (12, 110):
             with self.assertRaises(ValueError):
                 replay(self.root, self.lines, rows=train(8, missing=(index,)), ping=log(8, missing=(index,)))
+
+    def test_first_transmission_after_boot(self):
+        for size in (8, 1232):
+            rows, lines = premature_return(size, self.lines[1])
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "first transmission"):
+                replay(self.root, self.lines, size=size, rows=rows, polls=lines, require_round_trip=True)
+
+        earliest = json.loads(lines[4])["start"][0] - 100*MS - 121*S
+        self.assertEqual(earliest - RETURN, 9800*MS)
+        # Link-layer traffic may precede the first positive RIO. With
+        # floored seconds the earliest boot boundary itself is excluded.
+        rows = train(8)
+        frame = B + A + b"\x08\x06" + bytes(46)
+        for offset in (-1, 0, 1):
+            rows["early"] = earliest + offset, frame
+            if offset <= 0:
+                with self.assertRaisesRegex(ValueError, "first transmission"):
+                    replay(self.root, self.lines, rows=rows, polls=lines)
+            else:
+                result = replay(self.root, self.lines, rows=rows, polls=lines)
+                self.assertEqual(result["recovery"]["first_transmission_after_power_ns"], 9800*MS + 1)
+
+        # A stale neighbor entry can still direct a lost request to
+        # the unbooted board. Only its own transmissions prove activity.
+        rows = train(8, missing=(40,))
+        stamp, frame = rows[40, 0]
+        rows[40, 0] = stamp, frame.replace(B, A, 1)
+        lines[5] = lines[5].replace("requests=272 replies=307", "requests=271 replies=306")
+        result = replay(self.root, self.lines, rows=rows, polls=lines, ping=log(8, missing=(40,)))
+        self.assertEqual(result["recovery"]["first_transmission_after_power_ns"], 30500*MS)
+        self.assertEqual(result["recovery"]["returning_before_or_at_first_positive"]["requests"], [40])
 
     def test_early_returning_traffic(self):
         # The tap sees a lost request to A, an asymmetric reply via A,

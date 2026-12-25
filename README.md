@@ -1043,7 +1043,7 @@ four more with delayed Ethernet carrier,
 [synthetic Matter commands on all 12 gateway pairs](docs/matter-controller.md#record-both-gateway-grants-during-commissioning),
 [sleepy UDP recovery traces on all 12 gateway and parent pairs](docs/renumbering.md#check-for-early-reports-during-udp-timeouts)
 and [a synthetic 48-hour soak with a late-reply control](docs/health.md#check-retained-histories-across-recovery-and-endurance-polls).
-All eleven fixtures use the same SHA-256 digest of the published report.
+All twelve fixtures use the same SHA-256 digest of the published report.
 To rerun them without rebuilding or deleting anything, use
 `python3 tools/qualify_fleet.py --check --replay`. A fixture failure exits
 with an error and leaves the build report available for investigation.

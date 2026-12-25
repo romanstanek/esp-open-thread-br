@@ -7,11 +7,12 @@ No hardware access. The interval between captures is unobserved.
 from ipaddress import IPv6Address
 import json
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_peers import BOARDS
 from handoff_wire import analyze
-from matter_ports import PrivateParser
+from matter_ports import PrivateParser, _mac
 from mdns_pcap import _frames, ipv6_vlan
 from mdns_wire import require
 from power_cut import verify as verify_cut
@@ -20,14 +21,25 @@ from return_routes import verify_routes
 SECOND = 10**9
 
 
-def bounds(stream, host, peer):
+class CaptureBounds(NamedTuple):
+    start: int
+    end: int
+    vlan: tuple
+    first_echo: int
+    first_tx: int | None
+
+
+def bounds(stream, host, peer, *, source=None):
     """Get the complete capture bounds and the already verified echo VLAN."""
     stream.seek(0)
-    start = end = first = tags = None
+    start = end = first = tags = first_tx = None
     for stamp, frame in _frames(stream):
         if start is None:
             start = stamp
         end = stamp
+        # Include link-layer traffic before any IP routing is ready.
+        if first_tx is None and source is not None and frame[6:12] == source:
+            first_tx = stamp
         if tags is None:
             stack = ipv6_vlan(frame)
             if stack is not None:
@@ -35,7 +47,7 @@ def bounds(stream, host, peer):
                 if frame[offset+8:offset+40] == host.packed + peer.packed:
                     tags, first = stack, stamp
     require(tags is not None, "missing echo VLAN")
-    return start, end, tags, first
+    return CaptureBounds(start, end, tuple(tags), first, first_tx)
 
 
 def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
@@ -117,19 +129,22 @@ def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_co
                      report_sha256=report_sha256)
     if report_sha256 is not None:
         cut_polls = cut_polls[2:]  # The opening status and profile check were verified by verify_cut.
-    _, end, original, _ = bounds(cut_capture, host, peer)
+    original = bounds(cut_capture, host, peer)
     capture.seek(0)
     traffic = analyze(capture, host, peer, macs, count, size, ping=ping, zone=zone)
-    start, _, current, first = bounds(capture, host, peer)
-    require(end < start and original == current, "overlapping captures or changed VLAN")
+    current = bounds(capture, host, peer, source=_mac(macs[1]))
+    first = current.first_echo
+    require(original.end < current.start and original.vlan == current.vlan, "overlapping captures or changed VLAN")
     capture.seek(0)
     positive, routes = verify_routes(capture, host, peer, macs, routers, return_ns)
+    require(current.first_tx is not None, "missing returning gateway traffic")
     opened, closed, console = review(polls, boards, root, btmf, host, peer, return_ns, cut_polls,
-                                     first_positive_ns=positive)
+                                     first_positive_ns=positive, first_tx_ns=current.first_tx)
     last = first + max(p["sent_ns"] + (p["rtt_ns"] or 0) for p in traffic["probes"])
     require(opened < first and last < closed, "console does not bracket return probes")
     outcome = recovery(traffic, first, return_ns, positive, console, require_round_trip or discovery_edit is not None)
-    result = dict(cut=cut, capture_gap_ns=start-end, power_off_ns=return_ns-cut_ns,
+    outcome["first_transmission_after_power_ns"] = current.first_tx - return_ns
+    result = dict(cut=cut, capture_gap_ns=current.start-original.end, power_off_ns=return_ns-cut_ns,
                   recovery=outcome, route_coverage=routes, console=console)
     if discovery_edit is not None:
         from power_discovery import correlate

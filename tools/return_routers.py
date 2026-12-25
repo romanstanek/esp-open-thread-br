@@ -96,7 +96,7 @@ def restore_ms(text, sample, flags):
     return end
 
 
-def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, first_positive_ns=None):
+def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, first_positive_ns=None, first_tx_ns=None):
     """Use an already verified power_survivor log. Return private bounds and anonymous findings."""
     a, b = boards
     prior = [json.loads(line, object_pairs_hook=unique_fields) for line in prior_lines]
@@ -159,6 +159,11 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
     uptime = sample["t"] * SECOND
     require(rows[4]["end"][0] + CLOCK_ERROR - uptime >= return_ns, "return uptime predates power")
     earliest_boot = max(return_ns, rows[4]["start"][0] - CLOCK_ERROR - uptime - SECOND)
+    if first_tx_ns is not None:
+        # The actual uptime is strictly below (reported seconds + 1).
+        # The MAC can transmit before restore completes, but never before boot.
+        require(type(first_tx_ns) is int and earliest_boot < first_tx_ns,
+                "return uptime inconsistent with first transmission")
     if first_positive_ns is not None:
         require(type(first_positive_ns) is int and return_ns < first_positive_ns < after
                 and earliest_boot + armed * 10**6 <= first_positive_ns + CLOCK_ERROR,

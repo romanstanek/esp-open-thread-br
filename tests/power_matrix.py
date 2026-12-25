@@ -85,6 +85,7 @@ class Matrix(unittest.TestCase):
                 self.assertNotIn("return_mac", result["errors"])
                 self.assertEqual(result["cut_missing"], 26)
                 self.assertEqual(result["return_missing"], 0)
+                self.assertEqual(result["first_transmission_after_power_ns"], 30*S + S//2)
                 self.assertEqual(result["first_returning_request_after_positive"],
                                  dict(seq=90, after_positive_ns=20*S, reply="survivor", rtt_ns=S//40))
                 self.assertEqual(result["cut_max_reply_gap_ns"], 17*S)
@@ -162,6 +163,15 @@ if __name__ == "__main__":
             report = verify(directory, root, pin)
             assert report["candidate"] == candidate and len(report["trials"]) == 24
             check_mac(root, candidate["app_elf_sha256"], pin, report["trials"])
+            for row in report["trials"]:
+                assert row["first_transmission_after_power_ns"] == 30*S + S//2
+                pair = row["departing"], row["surviving"]
+                logs = case["fixture"](root, pair, candidate["app_elf_sha256"], report_sha256=pin)
+                frames, returned = case["premature_return"](row["size"], logs[1])
+                with unittest.TestCase().assertRaisesRegex(ValueError, "first transmission"):
+                    case["replay"](root, logs, pair, size=row["size"], btmf=True, rows=frames,
+                                   polls=returned, report_sha256=pin, require_round_trip=True)
+            print("PASS  24 pre-boot replies rejected with unchanged host timing and gateway totals")
             assert not report["lossless"] and all(row["cut_missing"] == 26 for row in report["trials"])
             print("PASS  24 synthetic leader power cuts and returns with pinned builds and measured fixture losses")
     else:

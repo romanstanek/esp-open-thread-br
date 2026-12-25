@@ -338,8 +338,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 46 hours 50 minutes, 563 health samples covered
-22,479 of 22,480 wired replies and 11,239 of 11,240 mesh replies.
+zero-loss check. After 46 hours 55 minutes, 564 health samples covered
+22,519 of 22,520 wired replies and 11,259 of 11,260 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -1185,6 +1185,25 @@ Counterexamples now rejected include a timeout during final route
 readback, restored roles contradicting the closing health samples and
 an ambiguous lifetime refresh at the last reply. Physical cable pulls
 and power cuts on this candidate remain open.
+
+### Power return timing on 25 December
+
+Rechecked retained candidate `043dab1` and ran all twelve offline
+fixtures with the updated tools against the same pinned report. The
+24 simulated leader cuts and returns passed their expected outcomes.
+The first captured transmission from the returning gateway was at
+30.5 seconds in each return. A control changed the gateway on two echo
+replies while preserving host timing and both gateways' packet totals.
+It also shortened the final uptime by ten seconds. The first reply
+from the returning gateway now appeared 525 ms after power restoration,
+but its uptime placed boot later than 9.8 seconds. The previous replay
+accepted this contradiction. The updated [return check](FAILOVER-PLAN.md#verify-the-original-leaders-automatic-return)
+rejected all 24 controls across both payload sizes and all ordered pairs.
+
+In four separate simulated cold starts an extra reboot during the
+Ethernet wait stopped the trial before the first probe, even with
+consistent final health and status records. Physical power loss and
+return remain open.
 
 ### Next physical evidence
 

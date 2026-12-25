@@ -1126,6 +1126,20 @@ between them. Check `returning_boot_id_checked` and
 firmware without that evidence. A changed ID alone cannot establish
 the cause or exact number of resets. Preserve the power measurements.
 
+The first Ethernet frame sourced by A must also be possible on this
+boot. From the start of A's health read, replay subtracts the 100 ms
+clock allowance, the reported uptime and one second for rounding.
+This is an exclusive lower bound because the firmware floors uptime
+to whole seconds. The frame must also follow the measured power edge.
+Link-layer traffic can precede routing readiness. Keep the complete
+tap, including non-IPv6 frames. A request addressed to A through a stale
+neighbor entry does not establish that A transmitted anything.
+
+Both `recovery` and each matrix row report
+`first_transmission_after_power_ns`, the interval from power restoration
+to the first captured frame sourced by A. It is an observation on the
+tap, not an estimate of the exact boot time.
+
 `--require-round-trip` requires at least one matched request and reply
 through A with the request sent strictly after A's first positive /64 RIO.
 Omit it to diagnose continued service through B alone. A null

@@ -74,6 +74,7 @@ def _summary(report):
                 return_missing=recovery["requests"] - recovery["replies"],
                 cut_max_reply_gap_ns=cut["max_reply_gap_ns"], return_max_reply_gap_ns=recovery["max_reply_gap_ns"],
                 sustained_after_cut_ns=cut["sustained_after_cut_ns"], power_off_ns=report["power_off_ns"],
+                first_transmission_after_power_ns=recovery["first_transmission_after_power_ns"],
                 first_returning_request_after_positive=recovery["first_returning_request_after_positive"],
                 first_returning_round_trip_sent_after_power_ns=recovery["first_returning_round_trip_sent_after_power_ns"],
                 cut_routes=cut["route_coverage"], return_routes=report["route_coverage"], errors=errors)
@@ -101,12 +102,12 @@ def verify(directory, build_root, report_sha256):
             require(report["cut"]["candidate"] == candidate, "candidate changed during matrix")
             # The paired replay has already ordered the two taps and all polls.
             # Enclose the unobserved interval too, including the boot check.
-            start, _, tags, _ = power_return.bounds(cut, host, peer)
-            _, end, _, _ = power_return.bounds(returned, host, peer)
-            require(vlan is None or vlan == tags, "changed matrix VLAN")
-            vlan = tags
-            spans.append((min(start, json.loads(opening[0])["start"][0]),
-                          max(end, json.loads(closing[-1])["end"][0])))
+            initial = power_return.bounds(cut, host, peer)
+            final = power_return.bounds(returned, host, peer)
+            require(vlan is None or vlan == initial.vlan, "changed matrix VLAN")
+            vlan = initial.vlan
+            spans.append((min(initial.start, json.loads(opening[0])["start"][0]),
+                          max(final.end, json.loads(closing[-1])["end"][0])))
         trials.append(_summary(report))
     spans.sort()
     require(all(left[1] < right[0] for left, right in zip(spans, spans[1:])), "overlapping power trials")

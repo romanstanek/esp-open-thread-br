@@ -77,6 +77,22 @@ class Carrier(unittest.TestCase):
     def test_fleet(self):
         rehearse(self.root, self.root, self.pin)
 
+    def test_reboot_while_waiting_for_carrier(self):
+        # Both boots differ from the pre-cut boot. Only the pending
+        # observation belongs to the intermediate boot, so the later
+        # status, health, and restore records still agree with each other.
+        for board in PROFILES:
+            bench = Delayed(self.root, board, self.images)
+            waiting = bench.replies["waiting"]
+            key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+            marker = f"{key}=0123456789abcdef"
+            self.assertIn(marker, waiting["lab status"])
+            waiting["lab status"] = waiting["lab status"].replace(marker, f"{key}=123456789abcdef0")
+            with self.subTest(board=board):
+                with self.assertRaisesRegex(ValueError, "missing same-boot Ethernet wait"):
+                    bench.run(self.root / (board + ".jsonl"), self.root, self.pin)
+                self.assertEqual((bench.cuts, bench.links, bench.probes), (1, 1, 0))
+
     def test_pending_before_release(self):
         for i, (old, new) in enumerate((("pending", "not_started"), ("pending", "unarmed"),
                                         ("pending", "armed"), ("enabled=0", "enabled=1"),
