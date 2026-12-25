@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_echo import relative_delay
+from echo_intervals import relative_delay
 
 STAGES = (
     ("mleid", "s", 1, "accepted", 1, 250, 1000),

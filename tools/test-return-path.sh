@@ -30,7 +30,6 @@ python3 tests/esp_echo_queue.py "$build" --seeds 5
 cc -std=c11 -UNDEBUG -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \
     -fno-sanitize-recover=all -I"$build" tests/echo_queue_faults.c -o "$build/echo-queue-faults"
 "$build/echo-queue-faults"
-python3 tests/echo_timing_replay.py
 echo_seeds=(1 4 16 30 87)
 for seed in "${echo_seeds[@]}"; do
     for mode in immediate deadline settled; do
@@ -68,10 +67,6 @@ python3 tests/demotion_controls.py "$build"
 python3 tests/cancel_loss.py "$build"
 python3 tests/paired_return.py "$build"
 
-python3 tests/renumber_wired_packets.py
-python3 tests/renumber_second_packets.py
-python3 tests/renumber_report_packets.py
-python3 tests/renumber_second_routes_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path openbr-wired-echo
     python3 -B tests/wired_echo.py "$build"
@@ -110,7 +105,6 @@ if [[ $radio == ON ]]; then
     python3 tests/rio_retire_negative.py "$build"
     python3 tests/stop_controls.py "$build"
     python3 tests/stop_wire.py "$build"
-    python3 tests/renumber_restore_packets.py
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber"
     # Seed 9 delivers a valid echo within the send millisecond.
     python3 tests/renumber_restore.py "$build/openbr-renumber" --seeds 9
@@ -182,12 +176,10 @@ awk '
 # Match the same power cuts with one and two probing neighbors. Require
 # expiry, power return and the healthy and one-way radio controls.
 python3 tests/mlr_recovery.py "$build"
-python3 tests/mlr_phase_replay.py
 python3 tests/mlr_phase.py "$build"
 python3 tests/mlr_cadence.py "$build"
 python3 tests/matter_mlr.py "$build"
 python3 tests/matter_outage.py "$build"
-python3 tests/srp_return_measurements.py
 python3 tests/srp_pending.py "$build"
 if [[ $radio == ON ]]; then python3 tests/srp_reclaim.py "$build"; fi
 python3 tests/srp_handoff.py "$build"

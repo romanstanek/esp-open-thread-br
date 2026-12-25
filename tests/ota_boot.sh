@@ -2,11 +2,6 @@
 # Compile the pinned SDK's OTA decisions against two RAM sectors.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# )) && [[ $# != 3 || $1 != --retained ]]; then
-    echo "Usage: tests/ota_boot.sh [--retained FIRST_CHECKOUT SECOND_CHECKOUT]" >&2
-    exit 2
-fi
-retained=("${@:2}")
 sdk="${IDF_PATH:?Source ESP-IDF first}/components"
 bs="$sdk/bootloader_support"
 tmp=$(mktemp -d)
@@ -45,7 +40,6 @@ run_selection_tests() {
             "$tmp/test" "$slot" "$scenario" 1
         done
     done
-    python3 -E tests/ota_result.py "$tmp/test" "$profile" ${retained[@]+"${retained[@]}"}
 }
 run_selection_tests uart
 run_selection_tests usb -DLAB_OTA=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1

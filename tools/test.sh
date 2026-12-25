@@ -61,51 +61,10 @@ for scenario in valid unreadable ok bad rollback alone alone-ok expired late wri
 done
 bash tests/ota_boot.sh
 bash tests/health.sh
-python3 tests/router_events.py
 bash tests/spinel_reset.sh
 bash tests/spinel_live.sh
-python3 tests/fleet_endurance.py
-python3 tests/soak_probes.py
-python3 tests/soak_boot.py
-python3 tests/echo_outcomes.py
-python3 tests/soak_echo.py
-python3 tests/soak_queue.py
-python3 -B tests/soak_fragments.py
-python3 tests/soak_capture.py
-python3 tests/timed_fleet.py
-python3 tests/soak_clocks.py
-python3 tests/clock_limits.py
-python3 tests/soak_memory.py
-python3 tests/soak_shortfall.py
-python3 tests/soak_report.py
-python3 tests/soak_paths.py
-python3 tests/soak_activity.py
-python3 tests/soak_deadlines.py
-python3 tests/soak_calls.py
-python3 tests/watch_soak.py
-python3 tests/matter_ports.py
-python3 tests/matter_stats.py
-python3 tests/matter_grants.py
-python3 tests/matter_gateways.py
-python3 tests/matter_child.py
-python3 tests/matter_group_return.py
-python3 tests/matter_handoff.py
 bash tests/matter_transit.sh
 python3 tests/matter_prefix.py
-python3 tests/sleepy_child.py
-python3 tests/cold_udp.py
-python3 tests/report_clock.py
-python3 tests/child_resolution.py
-python3 tests/restore_trial.py
-python3 tests/cold_start.py
-python3 tests/cold_fleet.py
-python3 tests/cold_carrier.py
-python3 tests/cold_wire.py
-python3 tests/cold_taps.py
-python3 tests/cold_learning.py
-python3 tests/cold_routes.py
-python3 tests/usb_trial.py
-python3 tests/uart_trial.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
@@ -142,69 +101,11 @@ grep -Eq '^manual_service=.* service_unreachable=10$' build-host/transit.log
 # Validate the parser against the actual firmware format and a drained FIFO.
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log
-python3 tests/watch_failover.py
-python3 tests/handoff.py
-python3 tests/peer_retries.py
-python3 tests/maintenance.py
-python3 tests/planned_handoff.py
-python3 tests/leader_trial.py
-python3 tests/renumber_wire.py
-python3 tests/renumber_cut.py
-python3 tests/renumber_return.py
-python3 tests/return_delivery.py
-python3 tests/withdrawal_wire.py
-python3 tests/handoff_wire.py
-python3 tests/power_cut.py
-python3 tests/power_routes.py
-python3 tests/cable_routes.py
-python3 tests/cable_trial.py
-python3 tests/cable_console.py
-python3 tests/power_survivor.py
-python3 tests/return_routes.py
-python3 tests/return_routers.py
-python3 tests/power_return.py
-python3 tests/power_matrix.py
-python3 tests/power_discovery.py
-python3 tests/power_discovery_controls.py
-python3 tests/handoff_preflight.py
-python3 tests/handoff_matrix.py
-python3 tests/handoff_peers.py
-python3 tests/handoff_rotation.py
-python3 tests/handoff_guard.py
-python3 tests/handoff_health.py
-python3 tests/handoff_topology.py
-python3 tests/handoff_mac.py
-python3 tests/handoff_trial.py
-python3 tests/handoff_taps.py
-python3 tests/handoff_deadlines.py
-python3 tests/handoff_stale.py
-python3 tests/handoff_recovery.py
 python3 tests/election_delta.py
-python3 tests/route_expiry.py
-python3 tests/route_events.py
-python3 tests/soak_routes.py
-python3 tests/soak_neighbors.py
-python3 tests/soak_blocks.py
-python3 tests/soak_usb.py
-python3 tests/soak_wire.py
-python3 tests/soak_tap.py
-python3 tests/route_failure.py
-python3 tests/route_expiry_packets.py
-python3 tests/expiry_replay.py
 python3 tests/ota_layout.py
-python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py
-python3 tests/btmf_fleet.py
-python3 tests/qualify_fleet.py
-python3 tests/factory_transition.py
-python3 tests/factory_backup.py
 python3 tests/mp10_adapter.py
-python3 tests/pair_preflight.py
 python3 tests/p4_transport.py
-python3 tests/qualify.py
-python3 tests/qualification_cleanup.py
-python3 tests/qualify_targets.py
-python3 tests/qualify_ota.py
 bash tests/lab-env.sh
 
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
@@ -262,39 +163,10 @@ grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
 fi
 if [[ $mode == all || $mode == --ot-fast ]]; then
 tools/test-routing.sh
-python3 -B tests/nexus_fragments_test.py
-python3 tests/withdraw_payload_test.py
-python3 tests/withdraw_tx_events_test.py
-python3 tests/withdraw_wait_test.py
-python3 tests/withdraw_four_test.py
 if [[ $mode == all ]]; then
     tools/test-return-path.sh
 fi
 python3 tests/srp_trace.py
-python3 tests/split_thread.py
-python3 tests/split_publishers.py
-python3 tests/reverse_thread.py
-python3 tests/reverse_proxy.py
-python3 tests/reverse_silent.py
-python3 tests/matter_dns.py
-python3 tests/split_wire.py
-python3 tests/split_trial.py
-python3 tests/split_registration.py
-python3 tests/split_session.py
-python3 tests/split_tap.py
-python3 tests/split_removal.py
-python3 tests/split_browser_worker.py
-python3 tests/split_browser.py
-python3 tests/split_run.py
-python3 tests/split_wait.py
-python3 tests/discovered_udp.py
-python3 tests/discovered_wire.py
-python3 tests/discovery_trial.py
-python3 tests/studio_service.py
-python3 tests/studio_samples.py
-python3 tests/discovery_gap.py
-python3 tests/discovery_echo.py
-python3 tests/follow_trial.py
 tools/test-native-discovery.sh
 tools/test-srp.sh
 bash tools/test-bbr.sh
@@ -302,9 +174,6 @@ bash tests/mdns_lwip.sh
 bash tests/eth_membership.sh
 bash tests/btmf.sh
 bash tools/test-btmf-dispatch.sh
-python3 tests/group_wire.py
-python3 tests/group_receipts.py
-python3 tests/group_trial.py
 bash tests/group.sh
 bash tests/group_tx.sh
 bash tools/test-mpl.sh

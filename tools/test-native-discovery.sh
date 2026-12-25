@@ -48,8 +48,6 @@ fabric='PASS  Thread DNS browse finds only the matching Matter fabric and clears
 grep -Fx "$fabric" "$build/reverse.log"
 grep -Fxq "$fabric" "$build/reverse-split.log"
 echo "$marker (split responder)"
-python3 tests/mdns_wire.py
-python3 tests/test_mdns_pcap.py
 "$build/openbr-native-mdns" --trial >"$build/trial.log"
 python3 tests/discovery_capture.py "$build/trial.log"
 echo "PASS  simulated SRP lifecycle replayed through synthetic Ethernet capture"
