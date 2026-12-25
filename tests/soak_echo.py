@@ -42,9 +42,13 @@ class Echo(unittest.TestCase):
         for code, meaning in (("s", "skipped"), ("a", "allocation_failed"), ("p", "ambiguous"),
                               ("f", "ambiguous"), ("q", "queued")):
             self.assertEqual(classify(["0000" + code]), meaning)
-            if code != "q":
-                self.assertEqual(classify(["0000" + code], outgoing="following"), "ambiguous")
-        self.assertEqual(classify(["0000q"], outgoing="following"), "queued")
+            # Skipping the OT responder leaves the host stack able to answer.
+            for reply in ("current", "following"):
+                self.assertEqual(classify(["0000" + code], outgoing=reply),
+                                 meaning if code in "sq" else "ambiguous")
+        self.assertEqual(classify([], ["0000s"], incoming="following", outgoing="current"), "ambiguous")
+        self.assertEqual(classify([], ["0000s"], incoming="following", outgoing="following"), "skipped")
+        self.assertEqual(classify(["0000s"], incoming="not_observed"), "ambiguous")
         self.assertEqual(classify([], ["0000q"], incoming="following"), "queued")
         self.assertEqual(classify([], ["0000q"], incoming="following", outgoing="current"), "ambiguous")
         self.assertEqual(classify(["0000q"], ["0000s"]), "ambiguous")
@@ -103,7 +107,8 @@ class Echo(unittest.TestCase):
 
         counts = {"mp10": 1, "p4": 0}
         self.assertEqual(check(), (counts, "request"))
-        for failure in ("preparation_failed", "submission_failed"):
+        failures = ("allocation_failed", "preparation_failed", "submission_failed", "ambiguous")
+        for failure in ("skipped", *failures):
             self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "request", failure),
                              (counts, None))
         for status in ("ambiguous", "current_pending", "following", "pending", "unanchored"):
@@ -127,6 +132,10 @@ class Echo(unittest.TestCase):
         self.assertIsNone(check("current")[1])
         forward["requests_observed"] = 10
         self.assertEqual(check("current")[1], "reply")
+        self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "reply", "skipped"),
+                         ({"mp10": 0, "p4": 1}, "reply"))
+        for failure in failures:
+            self.assertIsNone(retry_evidence(loss, boot, "mp10", "p4", "reply", failure)[1])
         mac["p4"]["mac_direct_exp"] = 0
         self.assertEqual(gap_candidate(loss, "mp10", "p4", "current", "not_observed"), "reply")
         self.assertIsNone(check("current")[1])
@@ -139,6 +148,15 @@ class Echo(unittest.TestCase):
                       + mesh("fd33::2", i) for i, seq in enumerate(values)).encode()
         lost = {(i, "m") for i, seq in enumerate(values) if seq is None}
         self.assertEqual(sequences(raw, len(values), lost), {(2, "m"): 0, (3, "m"): 1})
+        for direction, address in (("m", b"fd33::1"), ("p", b"fd33::2")):
+            kinds = {}
+            targeted = raw.replace(address, b"fd33::ff:fe00:4000")
+            self.assertEqual(sequences(targeted, len(values), lost, target_kinds=kinds),
+                             {(2, "m"): 0, (3, "m"): 1})
+            self.assertEqual(kinds, {d: "locator" if d == direction else "non_locator" for d in "mp"})
+        with self.assertRaisesRegex(ValueError, "changed mesh target kind"):
+            sequences(raw.replace(b"fd33::1", b"fd33::ff:fe00:4000", 1),
+                      len(values), lost, target_kinds={})
         with self.assertRaises(ValueError):
             sequences(raw.replace(mesh("fd33::1", 2).encode(), mesh("fd33::1", 4).encode()), len(values), lost)
 

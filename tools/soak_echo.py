@@ -18,7 +18,7 @@ SUBMISSION = {"s": "skipped", "a": "allocation_failed", "p": "preparation_failed
               "f": "submission_failed", "q": "queued"}
 
 
-def sequences(raw, rounds, missed):
+def sequences(raw, rounds, missed, *, target_kinds=None):
     """Infer a lost sequence only when successful replies bracket the gap."""
     previous = dict.fromkeys(DIRECTIONS)
     pending = {key: {} for key in DIRECTIONS}
@@ -27,7 +27,12 @@ def sequences(raw, rounds, missed):
         for i in range(rounds):
             for key in DIRECTIONS:
                 lost = (i, key) in missed
-                _, seq, _ = mesh_echo(stream, previous[key], lost=lost)
+                target, seq, _ = mesh_echo(stream, previous[key], lost=lost)
+                if target_kinds is not None:
+                    # Match OpenThread InterfaceIdentifier::IsLocator without
+                    # exposing the target address in the diagnostic report.
+                    kind = "locator" if target.packed[8:14] == bytes.fromhex("000000fffe00") else "non_locator"
+                    require(target_kinds.setdefault(key, kind) == kind, "changed mesh target kind")
                 previous[key] = seq
                 if lost:
                     if seq is not None:
@@ -183,8 +188,10 @@ def retry_evidence(loss, boot, sender, receiver, gap, outcome="unknown"):
         retries[board] = delta["mac_direct_exp"] if boot[board] and delta is not None else None
     # A local handler error proves the request reached the destination
     # even when OT skipped the receive callback on that error path.
-    # A skipped or failed reply cannot explain a radio retry either.
-    if outcome in ("skipped", "allocation_failed", "preparation_failed", "submission_failed"):
+    # With RLOC_ALOC_ONLY the host stack can still reply when OpenThread
+    # skips automatic handling. The skip does establish request arrival.
+    if outcome in ("ambiguous", "allocation_failed", "preparation_failed", "submission_failed") or (
+            outcome == "skipped" and gap != "reply"):
         return retries, None
     if gap is not None:
         expired = sender if gap == "request" else receiver
@@ -250,7 +257,7 @@ def submission(rows, boot, i, per_sample, seq, incoming, outgoing, *, adjacent_s
     if len(hits) != 1:
         return "ambiguous"
     poll, status = hits[0]
-    if outgoing != "not_observed" and (status != "q" or poll > index + (outgoing == "following")):
+    if outgoing != "not_observed" and (status not in ("q", "s") or poll > index + (outgoing == "following")):
         return "ambiguous"
     if incoming == "not_observed":
         # Preparation and submission errors can bypass the request callback.
@@ -314,7 +321,8 @@ def analyze(directory, root, mode, *, btmf=False):
             require(echo_marker(image, field) == available[name], "history disagrees with image")
     losses = probes.get("mesh_losses", [])
     missed = {(event["round"], event["direction"]) for event in losses}
-    anchored = sequences(raw, probes["rounds"], missed)
+    target_kinds = {}
+    anchored = sequences(raw, probes["rounds"], missed, target_kinds=target_kinds)
     events = []
     interval = MODES[mode][1]
     for loss in losses:
@@ -357,7 +365,7 @@ def analyze(directory, root, mode, *, btmf=False):
                    for board, peer in ((sender, receiver), (receiver, sender))}
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            peer_router_events=changes,
-                           reply_submission=outcome,
+                           reply_submission=outcome, target_iid=target_kinds[key],
                            callback_gap=gap, no_direct_expirations=no_expirations,
                            direct_expirations=retries, retry_pattern=pattern,
                            mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),

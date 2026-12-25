@@ -338,7 +338,7 @@ lowercase hex digits for the sequence followed by one result letter.
 
 | Letter | Local result |
 | --- | --- |
-| s | Automatic reply skipped |
+| s | OpenThread skipped automatic handling. The host stack may still reply |
 | a | Reply allocation failed |
 | p | Reply preparation failed |
 | f | IPv6 submission returned an error |
@@ -351,9 +351,34 @@ matches or contradictory callbacks make `reply_submission` ambiguous.
 Missing coverage or legacy images leave it unknown. Preparation and
 submission errors bypass the normal request callback. For those cases
 the report requires the entire interval in order and successful
-neighboring probes. A confirmed local failure or skipped reply rules
-out a retry match for that probe. Raw interval expiration counts remain
-available.
+neighboring probes. A confirmed local failure or ambiguous submission
+rules out a retry match for that probe. Raw interval expiration counts
+remain available.
+
+The pinned ESP-IDF netif glue selects `RLOC_ALOC_ONLY`. OpenThread
+handles locator addresses and can pass a request for a non-locator
+address to the host. The report's `target_iid` classifies the destination
+using OpenThread's locator bit pattern without disclosing the address.
+An `s` with a matching request callback is compatible with a later
+reply at the sender. If the reply is absent, a matching destination
+retry expiration remains possible. The skip alone establishes neither
+host submission nor radio transmission.
+
+Run `OT_NEXUS_SEED=1 build-ot-return/openbr-echo-metrics --host-echo`
+after building the Nexus tests. Seeds 1–100 passed with and without
+TREL. Each run used the firmware's generated ICMP handler. It logged
+`s` for a mesh-local EID both when the host callback stayed silent
+and when a stub sent a reply through OpenThread at 250 ms. Only the
+latter reached the sender. A router locator produced `q`, no host
+request callback and a successful automatic reply. The stub bypasses
+lwIP and the ESP queues. A separate synthetic replay against retained
+fleet `344a4d6` accepted a late reply with `s` and checked the missing
+reply case with and without a direct expiration.
+
+Both physical timeout destinations were non-locators. This held for
+all 11,960 mesh commands in the first 1,160 and 4,820 rounds of the
+22 and 23 December captures. Neither installed image history can
+establish what happened to the missing replies.
 
 Run `python3 -B tests/timed_fleet.py --local-builds` to check the four
 incremental BTMF images and replay a synthetic 48-hour trace. This
@@ -1986,6 +2011,36 @@ are capped. Each round has four wired and two mesh attempts.
 missing mesh reply. The payload order alternates every 30 seconds,
 so this comparison cannot distinguish a size effect from timing or
 device-specific effects.
+
+#### Wired reply overlap
+
+`tools/soak_deadlines.py` lists every pair containing an RTT of at
+least 1,000 ms under `wired_slow_pairs`. The deadline bins separately
+count replies strictly later than each deadline. `overlap_us` measures
+the first receipt minus the second send, estimated by subtracting RTT
+from the second receipt. Within ±5 ms the answer is uncertain. This
+band follows the collector consistency check and does not guarantee
+timestamp accuracy. A negative `receipt_gap_us` means sequence 1
+arrived first. A changed hop limit cannot by itself identify a route.
+
+Controls use the same board, payload and polling phase within the
+selected rounds of that capture, with all four wired RTTs below one
+second. `peak_other` compares the other board's larger RTT with the
+same statistic in controls. The boards are probed sequentially.
+
+On 24 December, replay with `--fixed-waits` gave the following results.
+
+| Capture | First rounds | Slow sequence 0 | Slow sequence 1 | Other board above matched p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 22 December | 1,160 | 3 | 5 | 0/8 |
+| 23 December | 4,820 | 1 | 2 | 0/3 |
+
+All four slow first replies arrived 14.040–89.325 ms after the
+estimated second send. In the other seven pairs, the first reply
+arrived at least 533.067 ms before that send. A ±10 ms band gives
+the same result. All 11 pairs retained reply order and hop limit.
+The closest two receipts were 25.378 ms apart. These host timestamps
+cannot isolate a radio stall, buffering or a host scheduling delay.
 
 #### Compare the elapsed time around mesh timeouts
 

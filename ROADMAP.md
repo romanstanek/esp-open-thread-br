@@ -239,15 +239,31 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 40 hours 10 minutes the four boards had 483 samples
-with no reported health issues. All 19,280 wired replies arrived through
-MP10, including three that took at least one second. Of 9,640 mesh
-probes, 9,639 returned. In round 2762 the P4 CLI
+zero-loss check. At 40 hours 25 minutes the four boards had 486 samples
+with no reported health issues. All 19,400 wired replies arrived through
+MP10, including three that took at least one second. Of 9,700 mesh
+probes, 9,699 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.
+
+Both physical timeouts used non-locator destinations. In 200 Nexus
+runs with the [ESP-IDF echo handling mode](docs/health.md#local-echo-reply-outcomes),
+OpenThread skipped automatic handling for a mesh-local EID even when
+a simulated host replied successfully. Future captures should check
+the host response path before attributing a missing reply to the radio.
+Across the first 1,160 and 4,820 rounds of the two physical captures,
+all [11 slow wired pairs](docs/health.md#wired-reply-overlap) retained
+reply order. The other board's slower reply stayed within its matched
+95th percentile in each round.
+
+The host run passed the echo and failover checks, then stopped at
+the upstream pending-name assertion. The client drew 1,048 ms against
+a 1,000 ms wait. A controlled replay confirmed the overrun. A separate
+run from the SRP suite through the final multicast check passed with
+fresh draws. The original run remains a failure.
 
 In a [four-router Nexus trial](docs/health.md#direct-radio-link-recovery-with-four-routers),
 all 4,200 probes through the follow-up period succeeded with the direct

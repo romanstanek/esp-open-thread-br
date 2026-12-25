@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from soak_report import MODES, require
-from soak_routes import diagnostic_pairs
+from soak_routes import SKEW, diagnostic_pairs
 
 
 def windows(values):
@@ -45,6 +45,36 @@ def compare_rtts(observed, controls):
                 p95_ms=values[(95*len(values)-1)//100],
                 at_least_as_large=sum(v >= value for v in values))
     return result
+
+
+def wired_context(pairs, mode):
+    """Compare every slow pair to same-phase rounds with four subsecond replies."""
+    require(len(pairs) % 2 == 0, "incomplete wired round")
+    cycle = lcm(2, MODES[mode][1] // 30)
+    controls = defaultdict(list)
+    events = []
+    for j, pair in enumerate(pairs):
+        other = pairs[j ^ 1]
+        require(pair.index == other.index and pair.board != other.board, "unmatched wired round")
+        group = pair.board, pair.size, pair.index % cycle
+        values = dict(seq0=pair.rtts[0], seq1=pair.rtts[1], other0=other.rtts[0],
+                      other1=other.rtts[1], peak_other=max(other.rtts))
+        slow = [seq for seq, ms in enumerate(pair.rtts) if ms >= 1000]
+        if not slow:
+            if values["peak_other"] < 1000:
+                controls[group].append(values)
+            continue
+        # ping6 reports receipt times. Subtracting the second RTT estimates
+        # the send time, so retain the signed distance and a guard band.
+        overlap = pair.received[0] - pair.sent[1]
+        guard = timedelta(seconds=SKEW)
+        state = "yes" if overlap > guard else "no" if overlap < -guard else "uncertain"
+        event = dict(round=pair.index, board=pair.board, payload=pair.size, slow_sequences=slow,
+                     notice=pair.notice, outstanding=state, overlap_us=overlap // timedelta(microseconds=1),
+                     receipt_gap_us=(pair.received[1] - pair.received[0]) // timedelta(microseconds=1),
+                     hop_change=pair.hops[0] != pair.hops[1])
+        events.append((event, group, values))
+    return [dict(event, matched=compare_rtts(values, controls[group])) for event, group, values in events]
 
 
 def local_mesh(values, controls, rounds, i):
@@ -161,6 +191,7 @@ def analyze(directory, root, mode, *, btmf=False, limit=None, fixed_waits=False)
         for event in events:
             event.update(context.get(event["round"], dict(nearby_mesh=None, local_mesh=None)))
     return dict(diagnostic_only=True, mesh_timeout_windows=events, rounds=limit, validated_rounds=len(rounds),
+                wired_slow_pairs=wired_context(pairs[:2*limit], mode),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: paired_windows(v) for k, v in sorted(selected.items())})
 

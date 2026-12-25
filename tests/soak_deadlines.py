@@ -11,7 +11,7 @@ import unittest
 from runpy import run_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_deadlines import analyze, mesh_context, mesh_windows, paired_windows, windows
+from soak_deadlines import analyze, mesh_context, mesh_windows, paired_windows, windows, wired_context
 from soak_fixtures import mesh
 import soak_routes
 
@@ -21,7 +21,68 @@ def round_times(n):
     return [start + timedelta(seconds=i*30) for i in range(n)]
 
 
+def wired_round(i, s3, waveshare, *, spacing_us=1_000_000):
+    pairs = []
+    start = round_times(1)[0] + timedelta(seconds=i * 30)
+    for j, (board, rtts) in enumerate((("s3", s3), ("waveshare", waveshare))):
+        first = start + timedelta(seconds=5*j)
+        sent = [first, first + timedelta(microseconds=spacing_us)]
+        received = {n: sent[n] + timedelta(milliseconds=t) for n, t in enumerate(rtts)}
+        pairs.append(SimpleNamespace(index=i, board=board, size=1232 if i % 2 == j else 8,
+                                     rtts=rtts, notice=rtts[0] >= 1000, sent=sent,
+                                     received=received, hops={0: 254, 1: 254}))
+    return pairs
+
+
 class Deadlines(unittest.TestCase):
+    def test_wired_outstanding(self):
+        # The measured send spacing differs from the nominal one-second interval.
+        for offset, label in ((-5001, "no"), (-5000, "uncertain"), (0, "uncertain"),
+                              (5000, "uncertain"), (5001, "yes")):
+            with self.subTest(offset=offset):
+                pairs = wired_round(0, (1010, 32), (999.999, 8), spacing_us=1_010_000-offset)
+                event, = wired_context(pairs, "soak")
+                self.assertEqual(event["outstanding"], label)
+                self.assertEqual(event["receipt_gap_us"], 32_000-offset)
+                self.assertEqual(event["slow_sequences"], [0])
+                self.assertFalse(event["hop_change"])
+                self.assertIsNone(event["matched"]["seq0"]["controls"])
+
+    def test_wired_all_events(self):
+        pairs = []
+        for i in range(7):
+            a, b = wired_round(i, (1040, 30), (40, 1000) if i else (1050, 1100))
+            a.hops[1] = 253
+            pairs.extend((a, b))
+        events = wired_context(pairs, "smoke")
+        self.assertEqual([(e["round"], e["board"], e["payload"]) for e in events],
+                         [(p.index, p.board, p.size) for p in pairs])
+        self.assertEqual(events[0]["receipt_gap_us"], -10_000)
+        self.assertTrue(events[0]["hop_change"])
+        self.assertEqual(events[1]["slow_sequences"], [0, 1])
+        self.assertEqual(events[-1]["slow_sequences"], [1])
+        self.assertEqual(events[-1]["outstanding"], "no")
+        self.assertEqual(events[-1]["matched"]["other0"]["rtt_ms"], 1040)
+
+    def test_wired_matched_controls(self):
+        # Only rounds 0 and 30 are clean controls for the phase at 10 and 20.
+        rows = {0: ((10, 30), (60, 80)), 10: ((1000, 40), (90, 70)),
+                20: ((90, 40), (20, 1200)), 30: ((50, 40), (80, 60))}
+        pairs = []
+        for i in range(31):
+            pairs.extend(wired_round(i, *rows.get(i, ((900, 900), (900, 900)))))
+        a, b = wired_context(pairs, "soak")
+        self.assertEqual((a["round"], b["round"]), (10, 20))
+        self.assertEqual(set(a["matched"]), {"seq0", "seq1", "other0", "other1", "peak_other"})
+        self.assertEqual(a["matched"]["seq0"], dict(rtt_ms=1000, controls=dict(
+            count=2, median_ms=30, p95_ms=50, at_least_as_large=0)))
+        self.assertEqual(a["matched"]["seq1"]["controls"]["at_least_as_large"], 1)
+        self.assertEqual(a["matched"]["peak_other"], dict(rtt_ms=90, controls=dict(
+            count=2, median_ms=80, p95_ms=80, at_least_as_large=0)))
+        self.assertEqual(b["matched"]["seq0"]["controls"]["median_ms"], 70)
+        self.assertEqual(b["matched"]["other1"]["controls"]["median_ms"], 35)
+        self.assertEqual(b["matched"]["peak_other"]["controls"]["median_ms"], 40)
+
     def test_inclusive_boundaries(self):
         values = [n + offset for n in (500, 1000, 1500, 2000) for offset in (-0.001, 0, 0.001)]
         self.assertEqual(windows(values)["later_than_ms"], {"500": 10, "1000": 7, "1500": 4, "2000": 1})

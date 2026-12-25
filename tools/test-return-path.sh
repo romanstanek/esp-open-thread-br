@@ -22,6 +22,8 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
 cmake --build "$build" --target openbr-echo-metrics openbr-return-path openbr-relay-trace openbr-renumber openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-echo-metrics" > "$build/echo-metrics.log"
 grep '^PASS  ' "$build/echo-metrics.log"
+OT_NEXUS_SEED=1 "$build/openbr-echo-metrics" --host-echo > "$build/host-echo.log"
+grep -Fx 'PASS  locator-only OpenThread echo and simulated host response' "$build/host-echo.log"
 python3 tests/echo_timing_replay.py
 echo_seeds=(1 4 16 30 87)
 for seed in "${echo_seeds[@]}"; do

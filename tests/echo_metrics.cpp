@@ -1,5 +1,6 @@
 // Exercise the firmware observer with the actual pinned ICMP dispatcher.
 #include <cstring>
+#include <openthread/ip6.h>
 #include <openthread/ping_sender.h>
 #include <openthread/platform/alarm-milli.h>
 #include <openthread/trel.h>
@@ -256,11 +257,98 @@ static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &so
 
 #include "echo_edge.hpp"
 
+static struct {
+    otInstance *instance;
+    unsigned count;
+    uint16_t seq;
+    char outcome;
+} handling{};
+
+extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcome)
+{
+    handling = {instance, handling.count + 1, seq, outcome};
+}
+
+// Mirror esp_openthread_netif_glue_init's filtering and echo mode. The
+// callback below stands in for the host stack, without lwIP or ESP queues.
+static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, const lab_echo_metrics &right)
+{
+    struct Host {
+        uint8_t request[80]; // IPv6, ICMPv6 echo header, 32 bytes of ping data
+        unsigned count;
+    } host{};
+    auto *ot = &b.GetInstance();
+    otIp6SetReceiveCallback(ot, [](otMessage *msg, void *context) {
+        auto &h = *static_cast<Host *>(context);
+        uint8_t packet[80];
+        if (otMessageGetLength(msg) == sizeof(packet) &&
+            otMessageRead(msg, 0, packet, sizeof(packet)) == sizeof(packet) &&
+            packet[6] == 58 && packet[40] == 128) {
+            VerifyOrQuit(otMessageGetOrigin(msg) == OT_MESSAGE_ORIGIN_THREAD_NETIF && !packet[41]);
+            memcpy(h.request, packet, sizeof(packet));
+            ++h.count;
+        }
+        otMessageFree(msg);
+    }, &host);
+    otIp6SetReceiveFilterEnabled(ot, true);
+    otIcmp6SetEchoMode(ot, OT_ICMP6_ECHO_HANDLER_RLOC_ALOC_ONLY);
+    enum Mode { Silent, Stub, Locator };
+    for (auto mode : {Silent, Stub, Locator}) {
+        const auto requests = right.requests, replies = left.replies;
+        const auto before = host.count;
+        const auto handled = handling.count;
+        PingResult result{};
+        auto config = PingConfig(b, result);
+        config.mSource = a.Get<Mle::Mle>().GetMeshLocalEid();
+        if (mode == Locator) config.mDestination = b.Get<Mle::Mle>().GetMeshLocalRloc();
+        SuccessOrQuit(otPingSenderPing(&a.GetInstance(), &config));
+        sim.AdvanceTime(250);
+        VerifyOrQuit(right.requests == requests + 1);
+        const auto seq = right.history.req[requests % LAB_ECHO_DEPTH];
+        if (mode != Locator) {
+            auto *p = host.request;
+            VerifyOrQuit(host.count == before + 1 && !result.callbacks && left.replies == replies &&
+                         !memcmp(p + 8, config.mSource.mFields.m8, 16) &&
+                         !memcmp(p + 24, config.mDestination.mFields.m8, 16) && (p[46] << 8 | p[47]) == seq);
+            if (mode == Stub) {
+                // Preserve the request ID, sequence and timestamp. Swapping
+                // addresses leaves the IPv6 pseudo-header sum unchanged.
+                memcpy(p + 8, config.mDestination.mFields.m8, 16);
+                memcpy(p + 24, config.mSource.mFields.m8, 16);
+                p[40] = 129;
+                p[42] = p[43] = 0;
+                unsigned sum = 40 + 58;
+                for (unsigned i = 8; i < sizeof(host.request); i += 2) sum += (p[i] << 8) | p[i+1];
+                while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+                p[42] = uint8_t(~sum >> 8);
+                p[43] = uint8_t(~sum);
+                auto *reply = otIp6NewMessageFromBuffer(ot, p, sizeof(host.request), nullptr);
+                VerifyOrQuit(reply);
+                otMessageSetOrigin(reply, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
+                SuccessOrQuit(otIp6Send(ot, reply));
+            }
+        }
+        sim.AdvanceTime(1050);
+        const unsigned success = mode != Silent;
+        VerifyOrQuit(handling.count == handled + 1 && handling.instance == ot && handling.seq == seq &&
+                     handling.outcome == (mode == Locator ? 'q' : 's'));
+        VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success &&
+                     host.count - before == unsigned(mode != Locator) && right.requests == requests + 1 &&
+                     left.replies - replies == success);
+        if (success) VerifyOrQuit(result.seq == seq && left.history.reply[replies % LAB_ECHO_DEPTH] == seq);
+        printf("host_echo target=%s callback=%u stub=%u received=%u outcome=%c\n", mode == Locator ? "rloc" : "mleid",
+               host.count - before, unsigned(mode == Stub), result.received, handling.outcome);
+    }
+    otIp6SetReceiveCallback(ot, nullptr, nullptr);
+    puts("PASS  locator-only OpenThread echo and simulated host response");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--edge")) return EdgeTrial(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--keep-edge-down")) return EdgeTrial(argv[2], false);
     bool loss = argc == 2 && !strcmp(argv[1], "--loss");
+    bool hostEcho = argc == 2 && !strcmp(argv[1], "--host-echo");
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
     bool fixed = argc == 3 && !strcmp(argv[1], "--promotion-ms");
@@ -293,7 +381,7 @@ int main(int argc, char **argv)
         VerifyOrQuit(slotUs >= 988000 && slotUs <= 1002000 && slotUs % 250 == 0 && singleUs <= 1002000);
     }
     bool deadline = single || fixed || immediate || settled || (argc == 2 && !strcmp(argv[1], "--deadline"));
-    VerifyOrQuit(argc == 1 || loss || deadline);
+    VerifyOrQuit(argc == 1 || loss || deadline || hostEcho);
     lab_echo_metrics left{}, right{};
     Core sim;
     Node &a = sim.CreateNode(), &b = sim.CreateNode();
@@ -311,6 +399,12 @@ int main(int argc, char **argv)
     b.Join(a, Node::kAsFtd);
     sim.AdvanceTime(30000);
     VerifyOrQuit(b.Get<Mle::Mle>().IsAttached());
+    if (hostEcho) {
+        sim.AdvanceTime(120000);
+        VerifyOrQuit(b.Get<Mle::Mle>().IsRouter());
+        HostEcho(sim, a, b, left, right);
+        return 0;
+    }
     if (deadline) {
         Probe(sim, a, b, left, right, Fault::None, 'A');
         Probe(sim, b, a, right, left, Fault::None, 'B');

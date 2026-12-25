@@ -267,7 +267,8 @@ def replay(root, builds, images):
     # the retained slots and cumulative totals long after the loss.
     clean_logs = {"p4": original, "mp10": (root / "mp10.log").read_text()}
 
-    def rebuild(missing, transmitter, *, reverse_request_lost=False, status="q", reverse_status="q"):
+    def rebuild(missing, transmitter, *, reverse_request_lost=False, status="q", reverse_status="q",
+                late_reply=False):
         for board, text in clean_logs.items():
             start = START + list(PROFILES).index(board) + 1
             lines = text.splitlines()
@@ -277,7 +278,7 @@ def replay(root, builds, images):
                     expired = int(board == transmitter and n*10 > LOSS)
                     mac = counters(n, extended[board], expired)
                     lines[i] = (line.partition(" mac_")[0] + mac + spinel
-                                + histories(n, board, start, missing=missing,
+                                + histories(n, board, start, missing=missing, late=late_reply,
                                             reverse_request_lost=reverse_request_lost)
                                 + changes(board, n, start)
                                 + attempts(board, n, missing, reverse_request_lost,
@@ -300,6 +301,12 @@ def replay(root, builds, images):
         assert event["retry_pattern"] == missing
 
     if outcomes["mp10"]:
+        # A late host response can still reach P4 when OT skipped its own reply.
+        rebuild(None, None, status="s", late_reply=True)
+        event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+        assert event["reply_submission"] == "skipped" and event["reply"] == "current"
+        assert event["timing"]["return_excess_ms"] == 1200
+        assert event["callback_gap"] is None and event["retry_pattern"] is None
         for status, label in (("a", "allocation_failed"), ("s", "skipped"),
                               ("p", "preparation_failed"), ("f", "submission_failed")):
             rebuild("request" if status in "pf" else "reply", None, status=status)
@@ -311,7 +318,7 @@ def replay(root, builds, images):
             event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
             assert event["reply_submission"] == label
             assert event["direct_expirations"][transmitter] == 1
-            assert event["retry_pattern"] is None
+            assert event["retry_pattern"] == ("reply" if status == "s" else None)
 
     # The same isolated reply gap is visible without any direct expiration.
     rebuild("reply", None)
