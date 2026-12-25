@@ -50,7 +50,7 @@ static bool ready(const struct netif *n)
 
 void lab_group_local_address(const uint8_t address[16])
 {
-    if (state.automatic && (state.active || state.pending) && !memcmp(state.host, address, 16)) {
+    if ((state.active || state.pending) && !memcmp(state.host, address, 16)) {
         // Fence the worker immediately. Leave MLD cleanup to group_sync.
         state.pending = false;
         lab_group_revoke();
@@ -91,9 +91,10 @@ static bool local(const struct netif *n, const uint8_t *address)
 
 static bool allowed_host(const struct group_context *c, const struct lab_group_request *request)
 {
+    const uint8_t *host = request->automatic ? request->host : ethernet_host;
+    if (local(c->lan, host) || local(c->mesh, host)) return false;
     if (!request->automatic) return !lab_automatic();
-    return lab_auto_ready() && lab_unicast_endpoint(request->host) && lab_route(request->host) == ETHERNET &&
-           !local(c->lan, request->host) && !local(c->mesh, request->host);
+    return lab_auto_ready() && lab_unicast_endpoint(host) && lab_route(host) == ETHERNET;
 }
 
 void group_sync(const struct group_context *c, struct lab_group_request *request)

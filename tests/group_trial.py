@@ -41,11 +41,11 @@ def drain(start, end):
     return "".join(f"> counters mac\nTxDataPoll: {n}\nDone\n" for n in (start, end))
 
 
-def receiver(i):
+def receiver(i, offset=0):
     def snapshot(n):
         rows = ["child", "-" if i == 2 else "rdn", "ff03::1" + ("\n" + GROUP if i != 3 else ""),
                 f"| Local Address | Peer Address |\n| [{GROUP}]:49170    | [::]:0    |",
-                f"TxTotal: 54\n   TxDataPoll: {n if i == 2 else 0}"]
+                f"TxTotal: 54\n   TxDataPoll: {offset + n if i == 2 else 0}"]
         return "".join(f"> {cmd}\n{row}\nDone\n" for cmd, row in zip(
             ["state", "mode", "ipmaddr", "netstat", "counters mac"], rows))
     bracket = f"> extaddr\n{i:016x}\nDone\n"
@@ -82,7 +82,7 @@ class Trial(unittest.TestCase):
             ext = f"open-br> ot extaddr\n{primary:016x}\nDone\n"
             (directory / "router.log").write_text(ext + router(0) + router(1) + ext)
             for i, name in enumerate(("awake", "sleepy", "control"), 1):
-                (directory / f"{name}.log").write_text(receiver(i).replace(ARGS[3], marker))
+                (directory / f"{name}.log").write_text(receiver(i, start).replace(ARGS[3], marker))
 
         populate(self.root, ARGS[3], 4, 0)
         for marker, primary, start in ((ARGS[3], 5, 20), ("a"*16, 4, 20), ("a"*16, 2, 20), ("a"*16, 5, 0)):
@@ -106,11 +106,11 @@ class Trial(unittest.TestCase):
                 trial.compare(self.root, second)
             path.write_bytes(original)
 
-        for directory in (self.root, second):
+        for directory, offset in ((self.root, 0), (second, 20)):
             with self.assertRaises(ValueError):
                 trial.compare(self.root, second, require_drain=True)
             path = directory / "sleepy.log"
-            path.write_text(path.read_text().replace("-5\n", "-5\n" + drain(4, 8)))
+            path.write_text(path.read_text().replace("-5\n", "-5\n" + drain(offset + 4, offset + 8)))
         paired = trial.compare(self.root, second, require_drain=True)
         for phase in ("before", "after"):
             self.assertTrue(paired[phase]["sleepy_drain_verified"])
@@ -118,6 +118,16 @@ class Trial(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch("builtins.print") as out:
             trial.main()
             self.assertEqual(json.loads(out.call_args.args[0]), paired)
+
+        # A reset during takeover can leave both phases internally consistent.
+        path = second / "sleepy.log"
+        original = path.read_text()
+        path.write_text(original.replace("TxDataPoll: 22", "TxDataPoll: 9"))
+        trial.compare(self.root, second, require_drain=True)
+        path.write_text(original.replace("TxDataPoll: 22", "TxDataPoll: 8"))
+        trial.replay(second, trial.manifest(second), require_drain=True)
+        with self.assertRaisesRegex(ValueError, "counter decreased across handoff"):
+            trial.compare(self.root, second, require_drain=True)
 
     def test_four_polls_after_both_receipts(self):
         path = self.root / "sleepy.log"

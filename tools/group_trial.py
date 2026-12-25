@@ -126,7 +126,7 @@ def data_polls(counters):
     return values[0]
 
 
-def check_receiver(lines, name, group, allowed, *, require_drain=False):
+def check_receiver(lines, name, group, allowed, *, require_drain=False, poll_bounds=None):
     """Check each socket and membership on both sides of the delivery window."""
     identity = verify_receipts(lines, [] if name == "control" else allowed)
     commands = ["state", "mode", "ipmaddr", "netstat", "counters mac"]
@@ -174,10 +174,12 @@ def check_receiver(lines, name, group, allowed, *, require_drain=False):
             raise ValueError("need four sleepy polls after the last receipt")
     if polls[1] - polls[0] < (4 if name == "sleepy" else 0):
         raise ValueError("discontinuous counter or insufficient sleepy polls")
+    if poll_bounds is not None:
+        poll_bounds[name] = tuple(polls)
     return identity
 
 
-def replay(directory, packets, *, paired=False, require_drain=False):
+def replay(directory, packets, *, paired=False, require_drain=False, poll_bounds=None):
     with (directory / "wired.pcap").open("rb") as stream:
         _, sender, first, last = wire_window(stream, packets)
     with (directory / "router.log").open() as stream:
@@ -187,7 +189,7 @@ def replay(directory, packets, *, paired=False, require_drain=False):
     for name in ("awake", "sleepy", "control"):
         with (directory / f"{name}.log").open() as stream:
             devices.append(check_receiver(stream.readlines(), name, packets[0][1], allowed,
-                                          require_drain=require_drain))
+                                          require_drain=require_drain, poll_bounds=poll_bounds))
     if len(set(devices)) != 3 or primary in devices:
         raise ValueError("expected three distinct Thread receivers")
     result = dict(wired_packets=6, router_sent=2, router_rejected=3, awake=2, sleepy=2, control=0)
@@ -214,10 +216,15 @@ def compare(before, after, *, require_drain=False):
     a, b = manifest(before), manifest(after)
     if a[0][-1] == b[0][-1] or any(x[:-1] != y[:-1] for x, y in zip(a, b)):
         raise ValueError("expected fresh markers on identical trial paths")
-    left, source, _, last, devices, primary = replay(before, a, paired=True, require_drain=require_drain)
-    right, second, first, _, peers, survivor = replay(after, b, paired=True, require_drain=require_drain)
+    prior, current = {}, {}
+    left, source, _, last, devices, primary = replay(
+        before, a, paired=True, require_drain=require_drain, poll_bounds=prior)
+    right, second, first, _, peers, survivor = replay(
+        after, b, paired=True, require_drain=require_drain, poll_bounds=current)
     if source != second or first <= last or devices != peers or primary == survivor:
         raise ValueError("inconsistent trial order, sender, receivers or primary change")
+    if any(current[name][0] < prior[name][1] for name in prior):
+        raise ValueError("receiver data poll counter decreased across handoff")
     return dict(before=left, after=right, primary_changed=True, marker_gap_ns=first - last)
 
 

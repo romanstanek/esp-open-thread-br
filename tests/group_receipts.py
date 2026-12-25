@@ -42,6 +42,18 @@ class Receipts(unittest.TestCase):
             self.reject(BRACKET + received + BRACKET)
         self.reject(BRACKET + [FIRST, SECOND] + BRACKET, EXPECTED + EXPECTED[:1])
 
+    def test_receiver_restart_during_drain(self):
+        # Both deliveries and matching extaddr replies survive in the log.
+        # A rising counter across a restart cannot prove four further polls.
+        start = BRACKET + [FIRST, SECOND, "> counters mac", "TxDataPoll: 3", "Done", "> counters mac"]
+        end = ["TxDataPoll: 8", "Done"] + BRACKET
+        self.assertEqual(verify_receipts(start + end, EXPECTED), ID)
+        for fault in ("ESP-ROM:esp32s3-20210327", "> rst:0x1 (POWERON),boot:0x8",
+                      "  open-br> Guru Meditation Error: PRIVATE", "UART restart withheld"):
+            with self.subTest(fault=fault):
+                self.reject(start + [fault] + end)
+                self.reject(BRACKET + [fault] + BRACKET, [])
+
     def test_malformed_or_wrong_delivery(self):
         for bad in (FIRST.replace("23 bytes", "22 bytes"), FIRST.replace("23 bytes", "24 bytes"),
                     FIRST.replace("fd12::2", "fd12::3"), FIRST.replace("fd12::2", "fd12:::2"),

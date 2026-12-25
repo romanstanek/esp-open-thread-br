@@ -450,6 +450,14 @@ valid. Neither trial produced a matching MPL packet. The primary stayed
 up and a fresh grant delivered the next packet once to the transmit queue.
 This check cannot recall packets already handed to OpenThread.
 
+The fixed wired sender in manual mode must also remain remote.
+The gateway refuses to enable forwarding if either interface already
+owns that address. In the integrated test, assigning the address
+briefly to Ethernet or Thread after enqueue revoked the manual grant.
+The worker dropped each queued datagram before MPL transmission, even
+though the address was gone by the time it ran. Neither case stopped
+the primary. After explicit rearming the next datagram passed once.
+
 The standalone promotion test repeats the conflict with a deprecated
 address on either interface. It cancels the standby reservation even if
 the conflict clears before promotion and a new listener report arrives.
@@ -621,7 +629,13 @@ sender, two queued and sent, three rejected and no other group counter
 changes. Backbone TMF traffic can advance during the trial, but a new
 drop or counter decrease invalidates it. It checks group-specific socket
 bindings, receiver identities, attachment, membership, sleepy poll
-progress and exact payloads. Both subscribers must receive sequences
+progress and exact payloads. Preserve receiver logs without filtering
+boot, panic or UART fault messages. Any such event invalidates the
+capture, even inside a counter read. Paired replay requires each
+receiver's opening `TxDataPoll` count in the second trial to equal
+or exceed its closing count in the first. A decrease cannot distinguish
+reset from wrap. Collect a fresh pair in that case.
+Both subscribers must receive sequences
 0 and 5 exactly once. The control must see neither. The CLI omits
 destination and hop limit. Validate the inner hop decrement and
 link-local isolation separately on a Thread capture. Brackets cannot

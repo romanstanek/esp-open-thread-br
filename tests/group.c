@@ -201,6 +201,29 @@ static struct lab_group_request auto_grant(const uint8_t host[16])
     return s;
 }
 
+#ifndef GROUP_NEXUS
+static void manual_host_conflict(struct netif *n, unsigned id)
+{
+    ip6_addr_t own = {0};
+    memcpy(own.addr, ethernet_host, 16);
+    assert(!command(GROUP_OFF, 0).active);
+    netif_ip6_addr_set(n, 1, &own);
+    netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+    struct lab_group_request blocked = command(GROUP_ON, 5540);
+    assert(!blocked.active && !blocked.joined && !lab_group_token());
+    netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+
+    struct lab_group_request armed = command(GROUP_ON, 5540);
+    assert(armed.joined && lab_group_token());
+    inject(&lan, id, 64, 5540, false, false);
+    assert(command(GROUP_STATUS, 0).queued == armed.queued + 1);
+    // No ingress or status poll can observe this transient acquisition.
+    netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+    netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+    assert(!lab_group_token());
+}
+#endif
+
 #ifndef GROUP_STACK
 static unsigned standby;
 unsigned lab_btmf_standby(void) { return standby; }
@@ -518,6 +541,10 @@ int main(void)
     view(true, true);
     assert(command(GROUP_ON, 5540).joined);
     puts("PASS  timely listener refresh preserves the grant and expired monitoring requires explicit rearm");
+    manual_host_conflict(&lan, 14);
+    manual_host_conflict(&mesh, 15);
+    assert(!command(GROUP_STATUS, 0).active && command(GROUP_ON, 5540).joined);
+    puts("PASS  manual wired host must remain remote on both interfaces");
     lab_link_down();
     assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
     puts("PASS  group grant revoked on superseded loss marker, primary change, silence and link loss");
@@ -973,6 +1000,20 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*remo
     assert(lab_group_sent() == before.sent + 1 && lab_group_dropped() == before.dropped + 1);
     inspect(expected, 1);
     puts("PASS  queued multicast expires with the snapshot and resumes after explicit rearm");
+    for (unsigned i = 0; i < 2; i++) {
+        before = command(GROUP_STATUS, 0);
+        manual_host_conflict(i ? &mesh : &lan, 14 + i);
+        lab_group_drain(instance);
+        assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+        inspect(expected, 0);
+        assert(lab_btmf_primary() && !command(GROUP_STATUS, 0).joined);
+    }
+    assert(command(GROUP_ON, 5540).joined);
+    inject(&lan, 16, 64, 5540, false, false);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent + 1);
+    inspect(expected, 1);
+    puts("PASS  transient local manual host drops queued multicast before MPL");
     lab_btmf_stop(instance);
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);

@@ -2,6 +2,8 @@
 from ipaddress import IPv6Address
 import re
 
+from endurance import BOOT_FAULT
+
 
 _RECEIPT = re.compile(
     r"(?:> |open-br> )?([1-9][0-9]{0,3}) bytes from ([0-9A-Fa-f:]+) ([1-9][0-9]{0,4}) (OBR1-[ -~]+)"
@@ -32,6 +34,10 @@ def verify_receipts(lines, expected):
         line = raw.removesuffix("\n").removesuffix("\r")
         if "\n" in line or "\r" in line:
             raise ValueError("invalid receiver log line")
+        # A reboot can preserve the receiver identity while resetting its
+        # socket and poll counter, even inside a counters mac response.
+        if BOOT_FAULT.match(line.lstrip().removeprefix("> ").lstrip()):
+            raise ValueError("receiver boot, panic or UART fault")
         if awaiting == "Done":
             if line != "Done":
                 raise ValueError("incomplete receiver identity")

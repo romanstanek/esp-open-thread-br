@@ -307,8 +307,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 45 minutes, 550 health samples covered
-21,959 of 21,960 wired replies and 10,979 of 10,980 mesh replies.
+zero-loss check. After 45 hours 50 minutes, 551 health samples covered
+21,999 of 22,000 wired replies and 10,999 of 11,000 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -878,6 +878,35 @@ are `11749169968c094d` (S3), `769ab49d84609d5b` (Waveshare),
 `877246bf6bf41870` (MP10) and `82a8d7c094735a03` (P4). These builds
 remain unflashed. Physical multicast delivery requires independent
 observations on Ethernet and Thread.
+
+### Manual multicast recovery on 25 December
+
+The [integrated host test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
+reproduced a manual grant accepted while the gateway owned the wired
+sender address. The firmware now refuses this grant. Brief acquisition
+on Ethernet or Thread also revoked an existing grant before the queued
+datagram reached MPL. The primary stayed up and an explicitly rearmed
+packet passed once. Paired receiver replay now rejects a falling data
+poll counter between trials and receiver faults during poll collection.
+
+Across 100 seeds per Nexus build, controlled withdrawal delivered to
+the sleepy subscriber in 1.6–10.1 seconds by default and 1.2–9.9 seconds
+with radio only. The separate synthetic group payload trial covered
+100 power cuts per build. One radio-only takeover required a fresh grant.
+After reboot, 62 default and 63 radio-only trials needed another grant.
+These trials used simulated receivers and synthetic UDP payloads.
+
+A separate rerun of the seven Nexus recovery scenarios per build
+confirmed the five-minute limit. Without added probes, 63 default
+and 60 radio-only cuts out of 100 each joined automatically. The
+other 77 needed a fresh grant, with 61 waiting for promotion and
+16 for registration at expiry. The manual fix leaves this limit intact.
+
+The four incremental Backbone TMF builds passed verification and a
+synthetic 577-poll replay per board. ELF SHA-256 prefixes were
+`e84a00626d70cf0d` (S3), `b8e8785081e99dd7` (Waveshare),
+`343841eb5d10b4b7` (MP10) and `a9c5ae9a14f8b3b8` (P4).
+No hardware was flashed. Physical receiver and Matter evidence remain open.
 
 ### Physical soak diagnostics
 
