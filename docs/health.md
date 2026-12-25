@@ -2130,6 +2130,84 @@ delta cannot identify the packet or distinguish these causes. The
 interval had no MAC counter coverage. A future bench capture should
 correlate fragment receipt and reassembly drops with the host sequence.
 
+#### Fragment loss controls for wired echoes
+
+The [timed Nexus experiment](../tests/nexus_fragments.py) sends two
+1,280-byte IPv6 echoes one second apart after a short warmup echo.
+It uses two border routers and two Thread peers. B forwards both
+requests and both return paths point to B. The fixture injects at
+the gateway's lwIP input and measures the reply at its OpenThread
+callback. It checks that the reply also passes the lwIP forwarding
+hook. It does not measure host Ethernet RTT or emulate the ESP peer's
+host echo queue.
+
+After building the radio-only return path, run the following from the
+repository root with the lab environment loaded.
+
+```sh
+cmake --build build-ot-radio --target openbr-stop-path
+python3 -B tests/nexus_fragments.py build-ot-radio --seeds 100
+```
+
+The runner adds observers to a temporary copy of the pinned SDK source.
+It selects the first full-size echo by instance, ICMP type, identifier
+and sequence, then follows the datagram tag and fragment offset. The
+radio hook checks the MAC sequence through retries. The receiver records
+the matching reassembly timeout before releasing the buffer. Only the
+first full-size echo is impaired. Each row below covers 100 seeds in
+each direction, with either request or reply selected.
+
+| Selected fragment and action | First echo delivered | Sender IP errors | Receiver IP errors | Receiver MAC security errors |
+| --- | --- | ---: | ---: | ---: |
+| No impairment | Yes | 0 | 0 | 0 |
+| Drop first transmission at offset 112 | Yes | 0 | 0 | 0 |
+| Drop all 16 attempts at offset 0 | No | 1 | 0 | 0 |
+| Drop all 16 attempts at offset 112 | No | 1 | 1 | 0 |
+| Delay offset 112 by 1.2 s with link acknowledgment | No | 0 | 1 | 1 |
+| Discard offset 112 at receiver before appending it | No | 0 | 1 | 0 |
+
+Counts are per trial. In the last three rows one partial datagram
+remained at both one and two seconds. It expired 2,007–3,001 ms
+after request injection for request faults and 2,098–3,079 ms for
+reply faults. Every second echo succeeded in all 1,200 trials,
+149.600–173.920 ms to the gateway callback. No partial datagram
+remained at four seconds.
+
+In physical round 5259 all four boards had zero additional IP transmit
+errors. Only Waveshare recorded a receive error. The two request-side
+controls with link acknowledgment reproduce that pattern on the
+simulated sender and receiver. Direct retry exhaustion also increments
+the simulated sender's IP error counter. The physical closing poll came
+27.254 seconds after round completion. Both bounding polls showed
+zero reassembly messages and buffers on all boards. These snapshots
+cannot rule out a temporary partial datagram. The missing MAC counters
+and packet-level traces leave the physical cause unresolved.
+
+For a future isolated pair, collect the sender's direct retry expiries
+and the receiver's MAC security errors before and after the pair, if
+the installed image exposes them. Sample reassembly depth before the
+first request, near one second and after four seconds. Correlate the
+peer and gateway traces by echo identifier and sequence. A security
+error separated delay from discard in these simulations. A busy
+network can add unrelated errors during the same interval.
+
+#### Completed wired and mesh loss diagnosis
+
+The paired-history watcher expects a single failed round. For a
+completed 48-hour capture with a missing first wired echo, run
+`python3 tools/soak_report.py soak private/soak --closed-loss --diagnose-wired`.
+The replay requires a matching timeout, a successful second echo and
+gateway reply counts consistent with the losses in each interval.
+It also checks any mesh timeouts. The footer must count each failed
+round once, including a round with losses on both transports. The
+collector aborts on a fifth failed round. Extra records, a partial
+capture or a handoff to another run invalidate this diagnosis.
+
+A synthetic 5,760-round replay with a mesh loss in round 981 and a
+wired loss in round 5759 produced a diagnostic report and exit status 1.
+Changing the gateway reply deficit from one to zero or two invalidated
+the evidence. The strict qualification check still rejects either loss.
+
 #### Completed mesh loss diagnosis
 
 After a 48-hour collector closes with exactly one mesh timeout, run

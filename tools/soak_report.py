@@ -37,9 +37,9 @@ def expected_probe_results(index):
 
 def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None, closed_loss=False,
              wired_losses=None):
-    require(wired_losses is None or (progress and mesh_losses == {} and wired_losses == {}
+    require(wired_losses is None or ((progress or closed_loss) and mesh_losses == {} and wired_losses == {}
                                       and wired_losses is not mesh_losses and interrupted is None),
-            "wired diagnostics require standalone progress with separate loss records")
+            "wired diagnostics require separate loss records and a diagnostic mode")
     if closed_loss:
         require(mode == "soak" and not progress and interrupted is None and mesh_losses == {},
                 "closed loss requires a complete soak")
@@ -108,9 +108,17 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None,
         require(next(events, None) is None, "extra events after interruption")
     if progress:
         return start, previous, samples, rounds
+    anomalies = 0
     if closed_loss:
-        require(sum(map(len, mesh_losses.values())) == 1, "expected exactly one mesh timeout")
-    end = take(completed=True, probe_anomalies=int(closed_loss))
+        if wired_losses is None:
+            require(sum(map(len, mesh_losses.values())) == 1, "expected exactly one mesh timeout")
+        else:
+            require(wired_losses, "expected at least one wired timeout")
+        # The collector increments once per failed round, even if both
+        # transports reported failures. The fifth such round aborts it.
+        anomalies = len(set(mesh_losses).union(wired_losses or {}))
+        require(anomalies < 5, "too many failed rounds for a completed soak")
+    end = take(completed=True, probe_anomalies=anomalies)
     require(next(events, None) is None, "extra timeline events")
     require(samples[-1] - samples[0] >= span, "short health observation window")
     return start, end, samples, rounds
@@ -270,8 +278,8 @@ def mesh_observations(echo, index, per_sample, losses):
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
            diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None, closed_loss=False,
            diagnose_wired=False):
-    require(not diagnose_wired or (progress and diagnose_loss and boundary is None and not closed_loss),
-            "wired diagnostics require standalone progress and loss diagnostics")
+    require(not diagnose_wired or diagnose_loss or closed_loss,
+            "wired diagnostics require progress loss diagnostics or a closed loss replay")
     wired = {} if diagnose_wired else None
     require(not closed_loss or (mode == "soak" and not progress and boundary is None),
             "closed loss requires a standalone completed soak")
@@ -305,7 +313,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     validated = [] if mesh_rtts is not None else None
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
-                           boundary=boundary, mesh_losses=losses, mesh_rtts=validated, wired_losses=wired)
+                           boundary=boundary, mesh_losses=losses, mesh_rtts=validated, wired_losses=wired,
+                           closed_wired=closed_loss and diagnose_wired)
     # Poll deltas describe the whole interval, never a single packet path.
     for event in chain(probes["slowest_wired_at_least_1s"], probes["slowest_mesh_at_least_1s"],
                        probes.get("mesh_losses", []), probes.get("wired_losses", [])):
@@ -441,9 +450,9 @@ def main():
     parser.add_argument("--diagnose-loss", action="store_true",
                         help="include corroborated mesh timeouts in standalone --progress diagnostics")
     parser.add_argument("--diagnose-wired", action="store_true",
-                        help="with --progress --diagnose-loss, verify first-ping losses and gateway reply deficits")
+                        help="verify wired timeout evidence with --diagnose-loss or --closed-loss")
     parser.add_argument("--closed-loss", action="store_true",
-                        help="diagnose one confirmed mesh timeout in a completed standalone 48-hour soak")
+                        help="diagnose a completed 48-hour soak with one mesh timeout or declared wired losses")
     parser.add_argument("--wait-sample", action="store_true",
                         help="with --progress, retry once if another sample closes within 31 seconds of a read error")
     parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
@@ -455,8 +464,8 @@ def main():
         parser.error("--closed-loss requires a standalone completed soak")
     if args.diagnose_loss and (not args.progress or args.followed_by):
         parser.error("--diagnose-loss requires standalone --progress")
-    if args.diagnose_wired and not args.diagnose_loss:
-        parser.error("--diagnose-wired requires --progress --diagnose-loss")
+    if args.diagnose_wired and not (args.diagnose_loss or args.closed_loss):
+        parser.error("--diagnose-wired requires --progress --diagnose-loss or --closed-loss")
     if args.wait_sample and not args.progress:
         parser.error("--wait-sample requires --progress")
 

@@ -117,6 +117,15 @@ def wired_timeline_cases():
     closed[2] = closed[2].replace('"m": true', '"m": false')
     closed[-1] = closed[-1].replace('"probe_anomalies": 0', '"probe_anomalies": 1')
     reject(lambda: timeline(closed, "soak", closed_loss=True, mesh_losses={}, wired_losses={}))
+    # The collector can close after four failed rounds, but aborts on five.
+    closed[2] = closed[2].replace('"s1232": true', '"s1232": false')
+    for i in range(3, 6):
+        closed[i] = closed[i].replace('"m": true', '"m": false')
+    closed[-1] = closed[-1].replace('"probe_anomalies": 1', '"probe_anomalies": 4')
+    timeline(closed, "soak", closed_loss=True, mesh_losses={}, wired_losses={})
+    closed[6] = closed[6].replace('"m": true', '"m": false')
+    closed[-1] = closed[-1].replace('"probe_anomalies": 4', '"probe_anomalies": 5')
+    reject(lambda: timeline(closed, "soak", closed_loss=True, mesh_losses={}, wired_losses={}))
     omitted = capture()
     omitted[4] = omitted[4].replace(', "w1232": true', '')
     for invalid in (omitted, capture(w1232=0), capture(w1232=None), capture(w1232="false"),
@@ -337,6 +346,68 @@ def exercise_completed_loss(root):
     inconsistent(radio, clean, radio.read_text() + mesh("fd33::1", 0), radio.read_text()[:-2])
     lan = root / "wired.txt"
     inconsistent(lan, lan.read_text() + wired(0, "fd22::1", 8))
+
+    # Keep the mesh failure at 981 and lose the first Waveshare echo in
+    # the last pair. The closing sample brackets both MP10 status polls.
+    gateway = root / "mp10.log"
+    saved = {path: path.read_text() for path in (timeline_path, lan, gateway)}
+    mixed = lines.copy()
+    last = json.loads(mixed[-3])
+    assert last["probes"] == 5759 and last["results"]["w1232"] is True
+    last["results"]["w1232"] = False
+    mixed[-3] = json.dumps(last) + "\n"
+    mixed[-1] = json.dumps(dict(final, probe_anomalies=2)) + "\n"
+    prefix, pair = saved[lan].rsplit("PING6(", 1)
+    pair = pair.splitlines(keepends=True)
+    assert pair[0].startswith("1280=") and "icmp_seq=1" in pair[2]
+    pair[1] = pair[2].split()[0] + " Request timeout for seq 0\n"
+    pair[2] = pair[2].replace(".005759 ", ".037759 ")
+    pair[5] = pair[5].replace("2 packets received, 0.0%", "1 packets received, 50.0%")
+    pair[6] = pair[6].replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
+    wire = prefix + "PING6(" + "".join(pair)
+    assert saved[gateway].count(" replies=23040 denied=") == 2
+    diagnose = lambda: closed(diagnose_wired=True)
+    options = ["--closed-loss", "--diagnose-wired"]
+    try:
+        timeline_path.write_text("".join(mixed))
+        lan.write_text(wire)
+        reject(diagnose)  # No shortfall in the closing interval.
+        for replies in (23038, 23039):
+            gateway.write_text(saved[gateway].replace(" replies=23040 denied=", f" replies={replies} denied="))
+            if replies == 23038:
+                reject(diagnose)
+        reject(report, root, root, "soak")
+        reject(closed)
+        reject(lambda: closed(diagnose_wired=True, boundary={}))
+        for flags in (["--progress"], ["--followed-by", str(root)]):
+            failed = subprocess.run(cli + options + flags, capture_output=True)
+            assert failed.returncode == 2 and not failed.stdout
+        result = subprocess.run(cli + options, capture_output=True, text=True)
+        assert result.returncode == 1 and not result.stderr, result.stderr
+        combined = json.loads(result.stdout)
+        assert combined["diagnostic_only"] and not combined["passed"] and not combined["health_issues"]
+        assert combined["samples"] == 577 and combined["end"] == final["utc"]
+        observed = combined["probes"]
+        assert observed["mesh_losses"] == probes["mesh_losses"] and observed["mesh_replies"] == 11519
+        assert observed["wired_replies"] == 23039 and observed["wired_1232_replies"] == 11519
+        loss, = observed["wired_losses"]
+        assert (loss["round"], loss["board"], loss["payload"], loss["seq"]) == (5759, "waveshare", 1232, 0)
+        assert loss["sample_bounds"] == [575, 576]
+        assert loss["interval_forwarding"]["mp10"]["replies"] == 39
+        lan.write_text(wire + wired(0, "fd22::1", 8))
+        reject(diagnose)
+
+        # Count distinct failed rounds, even if multiple probes fail together.
+        overlap = mixed.copy()
+        last["results"]["p"] = False
+        overlap[-3] = json.dumps(last) + "\n"
+        timeline(overlap, "soak", closed_loss=True, mesh_losses={}, wired_losses={})
+        overlap[-1] = json.dumps(dict(final, probe_anomalies=3)) + "\n"
+        reject(lambda: timeline(overlap, "soak", closed_loss=True, mesh_losses={}, wired_losses={}))
+    finally:
+        for path, contents in saved.items():
+            path.write_text(contents)
+    print("PASS  closed mixed loss reconciles both streams, failed rounds and closing gateway counters")
 
     # The closing UTC sample is 3 s late. Seven seconds short is at the
     # permitted clock offset limit, but still fails the full uptime check.

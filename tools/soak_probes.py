@@ -199,7 +199,7 @@ def by_payload_order(rounds, slow, slow_mesh, losses):
 
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
                   round_starts=None, latency=False, boundary=None, mesh_losses=None, mesh_rtts=None,
-                  wired_losses=None):
+                  wired_losses=None, closed_wired=False):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
@@ -211,8 +211,9 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     Diagnostic only: mesh_losses maps zero-based rounds to the exact set of
     failed directions ("m" from MP10, "p" from P4). A loss requires a complete
     CLI timeout record. Unobserved boundary sequences are returned as None.
-    In prefix-only diagnostics wired_losses identifies first-ping losses by
+    In diagnostics wired_losses identifies first-ping losses by
     round and scheduled peer/payload key. Sequence 1 must still arrive.
+    A closed wired diagnosis checks the complete 48-hour transcript.
     An empty mesh_rtts list receives (MP10, P4) RTTs in ms by sender, with
     None for each validated timeout, only after the whole replay succeeds.
     """
@@ -222,8 +223,12 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         raise ValueError("expected a positive number of probe rounds")
     require(mesh_rtts is None or (isinstance(mesh_rtts, list) and not mesh_rtts))
     validated = [] if mesh_rtts is not None else None
+    require(type(closed_wired) is bool)
+    if closed_wired:
+        require(not prefix_only and rounds == 48 * 60 * 60 // 30 and wired_losses and
+                round_times is not None and round_starts is not None)
     if wired_losses is not None:
-        require(prefix_only and boundary is None and isinstance(wired_losses, dict))
+        require((prefix_only or closed_wired) and boundary is None and isinstance(wired_losses, dict))
         for i, keys in wired_losses.items():
             require(type(i) is int and 0 <= i < rounds and isinstance(keys, set) and keys)
             require(keys <= ({"s8", "w1232"} if i % 2 else {"s1232", "w8"}))

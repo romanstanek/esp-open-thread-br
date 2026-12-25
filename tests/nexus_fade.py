@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 
 
-def instrument(build, temp, commands, suffix, digest, changes):
+def instrument(build, temp, commands, suffix, digest, changes, *, header="nexus_reply.hpp"):
     cmd, = [shlex.split(c) for c in commands if c.endswith(suffix) and " -c " in c]
     source = build / cmd[-1]
     data = source.read_bytes()
@@ -29,7 +29,7 @@ def instrument(build, temp, commands, suffix, digest, changes):
                         f"-DOUTPUT={generated}", "-P", script], check=True)
         data = generated.read_bytes()
     code = data.decode().replace('#include "instance/instance.hpp"',
-                                 '#include "instance/instance.hpp"\n#include "nexus_reply.hpp"')
+                                 f'#include "instance/instance.hpp"\n#include "{header}"')
     for old, new in changes:
         if code.count(old) != 1:
             raise ValueError(f"unexpected layout in {suffix}")
@@ -82,7 +82,7 @@ def instrument_reply(build, temp, commands):
     return icmp, pool
 
 
-def compile_trial(build, temp, *, interval=False):
+def compile_trial(build, temp, *, interval=False, fragments=None):
     # Reuse the existing two lwIP instances and pinned libraries. Compile only
     # a disposable variant of the fixture, never change the shared Ninja tree.
     commands = subprocess.check_output(["ninja", "-C", build, "-t", "commands", "openbr-stop-path"],
@@ -120,6 +120,11 @@ extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcom
 ''' + code
         marker = "    for (unsigned round = 0; round < 10; ++round)"
         patches = (patches[0], (marker, '#include "nexus_interval.inc"\n' + marker, 1))
+    elif fragments is not None:
+        link.insert(link.index(temp / "trial.o"), fragments(build, temp, commands))
+        marker = "    for (unsigned round = 0; round < 10; ++round)"
+        patches = (('#include "mesh_cut.hpp"', '#include "mesh_cut.hpp"\n#include "fragment_loss.hpp"', 1),
+                   (marker, '    return FragmentLoss(sim, right[0]);\n' + marker, 1))
     for old, new, count in patches:
         if code.count(old) != count:
             raise ValueError(f"mesh load fixture changed at {old}")

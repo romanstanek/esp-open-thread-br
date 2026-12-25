@@ -304,12 +304,19 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 44 hours 5 minutes, 530 health samples covered
-21,159 of 21,160 wired replies and 10,579 of 10,580 mesh replies.
+zero-loss check. After 44 hours 20 minutes, 533 health samples covered
+21,279 of 21,280 wired replies and 10,639 of 10,640 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
 IPv6 receive error. The second full-size reply took 466.663 ms.
+
+In [1,200 timed Nexus trials](docs/health.md#fragment-loss-controls-for-wired-echoes),
+delaying or discarding a request fragment after link acknowledgment
+reproduced the receive error without a sender error. Exhausting radio
+retries added a sender error. Every second echo succeeded. The physical
+cause remains open. A [completed capture replay](docs/health.md#completed-wired-and-mesh-loss-diagnosis)
+can now verify both types of loss together for diagnosis.
 
 In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
