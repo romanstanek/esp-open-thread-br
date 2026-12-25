@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from route_events import decode, observe, summarize
+from route_events import decode, observe, overlap, summarize
 
 PREFIX = IPv6Network("fd22:3:4:5::/64")
 PEER = "fd22:3:4:5::8"
@@ -135,6 +135,39 @@ class RouteEvents(unittest.TestCase):
         report = summarize(events, samples)
         self.assertEqual(report["gets_matching_both_samples"], 0)
         self.assertEqual(report["gets_not_matching_both_samples"], 1)
+
+    def test_interrupted_observer_overlap(self):
+        samples = [dict(at=t, prefix=str(PREFIX), interface="en0", gateways=[GATEWAY])
+                   for t in range(100, 114)]
+        indexed = [dict(row, interface_index=INDEX) for row in samples]
+        get = decode(message(), PREFIX, INDEX)
+        events = [dict(kind="start", prefix=str(PREFIX), interface="en0", index=INDEX),
+                  get.copy(), get.copy(), dict(kind="heartbeat"), dict(kind="end")]
+        for i, (row, elapsed) in enumerate(zip(events, (0, 1, 5, 10, 11))):
+            row.update(seq=i, at=101 + elapsed, elapsed=elapsed)
+        partial = [dict(row) for row in events[:-1]]
+        partial[2]["at"] += 0.0003
+        result = overlap((samples, events), (indexed, partial))
+        self.assertEqual(result, dict(diagnostic_only=True, overlap_s=10, ended=[True, False],
+                                      interface_index_verified=[False, True], notifications=[2, 2],
+                                      same_ordered_payloads=True, max_receipt_delta_us=300))
+        # The last heartbeat must strictly follow the entire requested window.
+        with self.assertRaises(ValueError):
+            summarize(partial, indexed, "1970-01-01T00:01:49+00:00")
+        for pair in ((samples, []), (indexed, events.copy()), (samples.copy(), partial)):
+            for order in (((samples, events), pair), (pair, (samples, events))):
+                with self.assertRaises(ValueError):
+                    overlap(*order)
+        partial[1]["error"] = 3
+        result = overlap((samples, events), (indexed, partial))
+        self.assertFalse(result["same_ordered_payloads"])
+        self.assertIsNone(result["max_receipt_delta_us"])
+        partial[1].update(at=101, elapsed=0)  # Tied with start, excluded.
+        self.assertEqual(overlap((samples, events), (indexed, partial))["notifications"], [2, 1])
+        with self.assertRaises(ValueError):
+            overlap((samples, events), (indexed, partial[:2]))
+        with self.assertRaises(ValueError):
+            overlap((indexed, events), (samples, [dict(events[0], index=INDEX+1), *events[1:]]))
 
     def test_change_between_samples_and_failed_lookup(self):
         samples = [dict(at=t, prefix=str(PREFIX), interface="en0", gateways=[GATEWAY])

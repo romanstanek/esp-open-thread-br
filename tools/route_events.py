@@ -216,6 +216,36 @@ def summarize(rows, samples, at=None, peer=None):
     return result
 
 
+def overlap(left, right):
+    """Compare ordered Darwin notifications strictly inside both table and event spans.
+
+    Callers validate both table sequences first. Equal decoded notifications
+    need not identify a unique kernel request, especially for repeated GETs.
+    """
+    reports = [summarize(rows, samples) for samples, rows in (left, right)]
+    require(left[0] != right[0] and left[1] != right[1])
+    a, b = left[1][0], right[1][0]
+    require(all(a[key] == b[key] for key in ("prefix", "interface", "index")))
+    streams = (*left, *right)
+    start = max(stream[0]["at"] for stream in streams)
+    stop = min(stream[-1]["at"] for stream in streams)
+    require(start < stop)
+    x, y = ([row for row in rows if start < row["at"] < stop and row["kind"] in KINDS.values()]
+            for rows in (left[1], right[1]))
+    require(x and y)
+
+    def payload(row):
+        return {k: v for k, v in row.items() if k not in ("at", "seq", "elapsed")}
+
+    same = len(x) == len(y) and all(payload(i) == payload(j) for i, j in zip(x, y))
+    return dict(diagnostic_only=True, overlap_s=round(stop - start, 3),
+                ended=[r["ended"] for r in reports],
+                interface_index_verified=[r["interface_index_verified"] for r in reports],
+                notifications=[len(x), len(y)], same_ordered_payloads=same,
+                max_receipt_delta_us=(round(max(abs(i["at"] - j["at"]) for i, j in zip(x, y)) * 1e6)
+                                      if same else None))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("table", type=Path)

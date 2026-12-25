@@ -2496,6 +2496,31 @@ Neither retry nor seven-day collection started. Keep campaign tools
 in a fixed checkout throughout future collections and run new
 diagnostics separately on the saved data.
 
+#### Compare overlapping route observers
+
+The second observer stopped when the 48-hour campaign process exited.
+Its intact partial event log has no closing marker. Its indexed table
+has 606 samples over 630.088 seconds and one gateway throughout. The
+table and events bracketed the last 20 mesh windows (5740–5759), all
+stable. This short recording covers neither earlier loss.
+
+```sh
+python3 tools/route-expiry.py overlap "$TABLE1" "$EVENTS1" "$TABLE2" "$EVENTS2"
+```
+
+Replay compares decoded notifications in order, strictly within the
+common span of both tables and both event streams. On 25 December all
+40 matched over 620.141 seconds (19 host and 21 prefix lookups). The
+largest receipt time difference was 325 µs. Only the second table
+included the interface index. The two routing sockets observed the same
+Mac. Repeated lookups can have identical fields, and both observers
+could miss the same event. Keep the evidence diagnostic.
+
+Check `same_ordered_payloads` in the JSON. A mismatch suppresses timing
+and still returns a diagnostic report. Empty windows, duplicate streams
+and invalid records fail replay. The `ended` flags distinguish complete
+event files from interrupted recordings.
+
 #### Isolate the campaign tools
 
 Before a new run, export the reviewed revision once. Keep the retained

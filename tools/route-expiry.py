@@ -485,6 +485,8 @@ def main():
     failed.add_argument("directory")
     for command in (review, failed):
         command.add_argument("--events", help="private Darwin route event JSONL for the same OMR")
+    overlap = commands.add_parser("overlap", help="compare two passive route observers on the same interface")
+    overlap.add_argument("files", nargs=4, metavar="FILE", help="table1 events1 table2 events2")
     analyze = commands.add_parser("report")
     analyze.add_argument("samples")
     analyze.add_argument("capture")
@@ -505,6 +507,15 @@ def main():
                         parser.error("--also requires a distinct /64")
                     outputs.append((other, stack.enter_context(open(args.also[1], "x"))))
                 observe(args, outputs)
+            return 0
+        if args.mode == "overlap":
+            from route_events import overlap
+            with ExitStack() as stack:
+                left, events, right, other = [read_samples(stack.enter_context(open(path, encoding="utf-8")))
+                                              for path in args.files]
+            for samples in (left, right):
+                validate_samples(samples, require_index=True)
+            print(json.dumps(overlap((left, events), (right, other))))
             return 0
         if args.mode in ("failure", "continuity"):
             with open(args.samples, encoding="utf-8") as rows:
