@@ -151,6 +151,13 @@ after route withdrawal, a fresh echo through the restored gateway at
 900 ms recovered 49/49 board-timer and 46/46 default-timer misses.
 Physical withdrawal and prolonged leader loss remain open on hardware.
 
+The [fragmented withdrawal comparison](FAILOVER-PLAN.md#fragmented-probes-after-survivor-withdrawal)
+showed that the 900 ms retry result depends on packet size. Across both
+Nexus timer profiles it met the one-second deadline for 95/95 small
+misses and 24/88 full-size misses. Another 45 full-size retries arrived
+late. Keep both packet sizes in physical trials and track fresh probe
+IDs separately from their retries.
+
 During a [second simulated leader loss](FAILOVER-PLAN.md#a-second-leader-loss-after-withdrawal),
 the election hold reduced misses during 150 seconds of isolation from
 1,465 to 17 across 100 board-timer runs. Reunion produced another
@@ -249,10 +256,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 41 hours 55 minutes the four boards had 504 samples
-with no reported health issues. All 20,120 wired replies arrived through
-MP10, including three that took at least one second. Of 10,060 mesh
-probes, 10,059 returned. In round 2762 the P4 CLI
+zero-loss check. At 42 hours 10 minutes the four boards had 507 samples
+with no reported health issues. All 20,240 wired replies arrived through
+MP10, including three that took at least one second. Of 10,120 mesh
+probes, 10,119 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

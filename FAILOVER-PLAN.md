@@ -3719,6 +3719,53 @@ disabled. This bounded interval ends before the default
 120-second Network ID timeout. It does not test prolonged leader loss,
 physical Ethernet routing or a real power cut.
 
+### Fragmented probes after survivor withdrawal
+
+[The payload comparison](tests/withdraw_payload.py) repeats immediate
+withdrawal at commit with no retry, one retry after 750 ms or one after
+900 ms. Run `tools/test-weight-recovery.sh` with and without
+`--board-timers` for seeds 1–100. To include the second block in one
+summary, use the built harnesses with
+
+```sh
+python3 tests/withdraw_payload.py build-ot-weight-recovery-board 200
+python3 tests/withdraw_payload.py build-ot-weight-recovery 200
+```
+
+The lwIP harness checks both the 48-byte IPv6 control and a 1,280-byte
+packet with 1,232 identifier-dependent data bytes, including the complete
+echo checksum and payload on return. Nexus carries the latter over
+multiple Thread frames. This simulation has no physical radio airtime
+model. Larger packets can change routing events even before withdrawal.
+Compare each retry policy with its own same-size control, matching
+history up to the first retry. Count from commit through the end of the
+285-second stream. A retry uses a fresh ID through A and must return
+within one second of the original send to count as on time.
+
+In 2,400 simulations on 24 December, the 900 ms control recovered all
+49 small misses with board timers and all 46 with default timers.
+Full-size results across seeds 1–200 follow. The three retry columns
+partition the original misses in that row. Missing means no receipt
+before the simulation ended.
+
+| Timers | Retry delay | Original misses / sent | Retry on time | Retry late | Retry missing | Next originals gained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Board | None | 56 / 29,329 | — | — | — | — |
+| Board | 750 ms | 46 / 29,329 | 14 | 20 | 12 | 10 |
+| Board | 900 ms | 46 / 29,329 | 13 | 23 | 10 | 10 |
+| Default | None | 51 / 29,171 | — | — | — | — |
+| Default | 750 ms | 43 / 29,171 | 13 | 21 | 9 | 8 |
+| Default | 900 ms | 42 / 29,171 | 11 | 22 | 9 | 9 |
+
+Every original that improved relative to its matched control was the
+next scheduled probe after a retry. No original moved the other way.
+For example, the board 900 ms arm gained 23 timely responses overall.
+Only 13 were direct recoveries. The other ten were later original IDs.
+Five missing originals with board timers and six with default timers
+reached the peer in each full-size arm. Missing Ethernet replies alone
+cannot identify a failed request path. On hardware record both sizes,
+per-ID peer observations and late arrivals before choosing a retry delay.
+
 ### A second leader loss after withdrawal
 
 The [second isolation test](tests/manager_second.py) continues the

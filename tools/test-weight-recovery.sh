@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Opt-in, radio-only Nexus comparison. All generated sources stay in the build tree.
 set -euo pipefail
+unset OPENBR_WEIGHT_PAYLOAD
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
 build="$PWD/build-ot-weight-recovery"
@@ -26,6 +27,7 @@ targets=(openbr-return-path openbr-weight-register openbr-weight-recovery openbr
 managers=(openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr-manager-wire-recovery)
 cmake --build "$build" --target openbr-wire-checks "${targets[@]}" "${managers[@]}" openbr-manager-wire-contact
 "$build/openbr-wire-checks"
+OPENBR_WEIGHT_PAYLOAD=1232 "$build/openbr-wire-checks"
 
 # The existing return-path controls use Nexus's deterministic default seed.
 unset OT_NEXUS_SEED
@@ -109,6 +111,7 @@ python3 tests/manager_transit.py "$build"
 python3 tests/manager_return.py "$build"
 python3 tests/manager_retry.py "$build"
 python3 tests/manager_withdraw.py "$build"
+python3 tests/withdraw_payload.py "$build"
 python3 tests/manager_second.py "$build"
 python3 tests/manager_silence.py "$build"
 python3 tests/manager_contact_test.py

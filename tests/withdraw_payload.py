@@ -1,0 +1,179 @@
+"""Compare post-withdrawal deadlines for small and fragmented Nexus echoes."""
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from manager_return import END, SWITCH, parse, spread
+from manager_withdraw import DELAYS
+
+
+MODES = ("stop-now", *DELAYS)
+SIZES = (0, 1232)
+
+
+def run_mode(build, seed, size, mode):
+    log = build / "withdraw-payload" / f"{size}-{seed}-{mode}.log"
+    env = dict(os.environ, OT_NEXUS_SEED=str(seed))
+    env.pop("OPENBR_WEIGHT_PAYLOAD", None)
+    if size:
+        env["OPENBR_WEIGHT_PAYLOAD"] = str(size)
+    with log.open("w") as out:
+        result = subprocess.run([build / "openbr-manager-wire", "--settle-ms", "10",
+                                 "--network-id-timeout", "30", "--isolate-s", "45",
+                                 "--leader-omr", "shared", "--transit", mode],
+                                env=env, stdout=out, stderr=subprocess.STDOUT, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"failed withdrawal trial: {log}")
+    return log
+
+
+def prefix(trace, cutoff):
+    # A send observes callbacks already processed at the same tick.
+    _, _, requests, replies, _ = trace[2]
+    return trace[0], trace[1]["commit"], [
+        (row, p.peer if p.peer <= cutoff else -1,
+         (p.arrival, p.via) if 0 < p.arrival <= cutoff else None)
+        for row, p in zip(requests[:cutoff//1000 + 1], replies)]
+
+
+def check(log, size, mode, control=None):
+    lines = log.read_text().splitlines()
+
+    def require(ok):
+        if not ok:
+            raise RuntimeError(f"invalid {mode} payload={size} evidence: {log}")
+
+    def rows(*prefixes):
+        return [line for line in lines if line.startswith(prefixes)]
+
+    require(rows("withdraw_payload") == [f"withdraw_payload bytes={size}"])
+    trace = parse(log, True, lines=lines)
+    _, stats, (_, _, requests, replies, _) = trace
+    commit = stats["commit"] // 1000
+    require(SWITCH < commit < END and "witness=1" in requests[commit-1])
+    via = replies[commit-1].via
+    require(rows("prepare ", "withdraw ", "radio_b ") ==
+            [f"prepare mode={mode} ms={commit*1000} via={via}", f"withdraw ms={commit*1000} via={via}"])
+    require(all("ingress=A admit=1" in row for row in requests[commit-1:]))
+    require(all(p.via != "B" or p.arrival <= commit*1000 for p in replies))
+    require(all(p.via != "B" for p in replies[commit:]))
+
+    # manager_retry.check also assumes identical primary losses after the
+    # intervention. Here each arm schedules repeats from its own arrivals.
+    delay = DELAYS.get(mode)
+    expected = [i for i in range(commit, END) if delay and
+                (not replies[i].arrival or replies[i].arrival > i*1000 + delay)]
+    require(rows("retry ") == ([f"retry delay_ms={delay} attempts={len(expected)}"] if delay else []))
+    repeats, sends, routes = rows("repeat "), rows("resend "), rows("retry_route ")
+    require(len(repeats) == len(sends) == len(routes) == len(expected) <= 15)
+    if delay:
+        cutoff = expected[0]*1000 + delay if expected else END*1000
+        require(control is not None and prefix(trace, cutoff) == prefix(control, cutoff))
+
+    extra = {}
+    for j, i in enumerate(expected):
+        rid = END + j + 1
+        sent = i*1000 + delay
+        require(re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=-?\d+ b=-?\d+", sends[j]))
+        route = re.fullmatch(rf"retry_route id={rid} peer=(\d+) survivor=(\d+) link=(-1|0|1) hop=(\d+)", routes[j])
+        require(route and int(route[4]) in (int(route[1]), int(route[2]), 0xfffe))
+        match = re.fullmatch(rf"repeat id={rid} parent={i+1} arrival_ms=(\d+) via=([A-]) peer_ms=(-1|\d+)", repeats[j])
+        require(match)
+        arrival, peer = int(match[1]), int(match[3])
+        require((arrival == 0) == (match[2] == "-"))
+        require(peer == -1 or sent <= peer <= END*1000)
+        require(not arrival or 0 <= peer <= arrival <= END*1000)
+        extra[i] = arrival, peer
+
+    blocked = set()
+    for row in rows("withdraw_blocked"):
+        match = re.fullmatch(r"withdraw_blocked id=(\d+) ms=(\d+)", row)
+        require(match)
+        rid, ms = map(int, match.groups())
+        require(1 <= rid <= END + len(expected) and rid not in blocked and commit*1000 <= ms <= END*1000)
+        if rid <= END:
+            arrival, peer = replies[rid-1].arrival, replies[rid-1].peer
+        else:
+            arrival, peer = extra[expected[rid-END-1]]
+        require(not arrival and 0 <= peer <= ms)
+        blocked.add(rid)
+
+    counts = Counter(attempts=END-commit, retries=len(extra), witness_b=int(via == "B"))
+    elapsed = []
+    for i in range(commit, END):
+        original = replies[i]
+        repeat, peer = extra.get(i, (0, -1))
+        deadline = (i+1)*1000
+        # Credit at most one answer per original, regardless of arrival order.
+        first = min((t for t in (original.arrival, repeat) if t), default=0)
+        for name, arrival in (("primary", original.arrival), ("retry", repeat), ("first", first)):
+            if name == "retry" and i not in extra:
+                continue
+            status = "missing" if not arrival else "on_time" if arrival <= deadline else "late"
+            counts[f"{name}_{status}"] += 1
+        rescued = 0 < repeat <= deadline and not 0 < original.arrival <= deadline
+        both = original.peer >= 0 and peer >= 0
+        counts["primary_missing_peer_seen"] += not original.arrival and original.peer >= 0
+        counts["retry_missing_peer_seen"] += not repeat and peer >= 0
+        counts["rescued"] += rescued
+        counts["rescued_both_at_peer"] += rescued and both
+        counts["both_at_peer"] += both
+        counts["both_replied"] += bool(original.arrival and repeat)
+        # A retry can change routing for the following primary. Compare
+        # original IDs alone, without crediting a retry as an original.
+        if control is not None:
+            baseline = control[2][3][i]
+            before = 0 < baseline.arrival <= deadline
+            after = 0 < original.arrival <= deadline
+            if before != after:
+                counts["primary_gained" if after else "primary_lost"] += 1
+                counts["changed_after_retry"] += i - 1 in extra
+        if repeat:
+            elapsed.append(repeat - i*1000)
+    return trace, counts, elapsed
+
+
+def trial(build, seed, size):
+    control = None
+    result = []
+    for mode in MODES:
+        trace, counts, elapsed = check(run_mode(build, seed, size, mode), size, mode, control)
+        if control is None:
+            control = trace
+        result.append((counts, elapsed))
+    return result
+
+
+def main(build, count, first=1):
+    (build / "withdraw-payload").mkdir(exist_ok=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for size in SIZES:
+            trials = list(pool.map(lambda seed: trial(build, seed, size), range(first, first+count)))
+            for mode, group in zip(MODES, zip(*trials)):
+                totals = sum((row for row, _ in group), Counter())
+                times = [ms for _, values in group for ms in values]
+                print(f"bytes={size} mode={mode} seeds={count} first_seed={first}",
+                      *(f"{k}={totals[k]}" for k in ("attempts", "witness_b", "retries")),
+                      *(f"{k}_{s}={totals[k+'_'+s]}" for k in ("primary", "retry", "first")
+                        for s in ("on_time", "late", "missing")),
+                      *(f"{k}={totals[k]}" for k in ("primary_missing_peer_seen", "retry_missing_peer_seen",
+                                                      "rescued", "rescued_both_at_peer", "both_at_peer",
+                                                      "both_replied", "primary_gained", "primary_lost",
+                                                      "changed_after_retry")),
+                      "retry_elapsed_ms=" + spread(times), flush=True)
+    print(f"PASS  {count} seeds per payload, withdrawal with no retry and 750/900 ms retries")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("count", nargs="?", type=int, default=100)
+    parser.add_argument("--first-seed", type=int, default=1)
+    args = parser.parse_args()
+    if args.count < 1 or args.first_seed < 1 or args.first_seed + args.count > 2**32:
+        parser.error("expected a nonempty range of positive uint32 seeds")
+    main(args.build.resolve(), args.count, args.first_seed)

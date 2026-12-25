@@ -97,6 +97,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     handoff.survivor = transit && !strcmp(transit, "survivor-250");
     if (handoff.survivor) handoff.delay = 250;
     if (transit && !strncmp(transit, "stop-", 5)) handoff.stop = transit;
+    if (handoff.stop && !second) printf("withdraw_payload bytes=%u\n", weight_wire_length() - 48);
     if (transit && !strcmp(transit, "stop-retry")) handoff.delay = 750;
     if (transit && !strcmp(transit, "stop-retry-900")) handoff.delay = 900;
     handoff.checked = handoff.stop || handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));

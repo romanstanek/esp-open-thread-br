@@ -45,7 +45,7 @@ struct WeightIngress
         otMessageSettings settings{true, OT_MESSAGE_PRIORITY_NORMAL};
         auto *message = otIp6NewMessage(instance, &settings);
         VerifyOrQuit(message);
-        SuccessOrQuit(otMessageAppend(message, frame, 48));
+        SuccessOrQuit(otMessageAppend(message, frame, weight_wire_length()));
         SuccessOrQuit(otIp6Send(instance, message));
     }
 

@@ -196,8 +196,9 @@ struct Echo
     static void Record(otMessage *msg, void *ctx, char gateway)
     {
         auto &echo = *static_cast<Echo *>(ctx);
-        uint8_t buf[48];
-        if (otMessageGetLength(msg) == sizeof(buf) && otMessageRead(msg, 0, buf, sizeof(buf)) == sizeof(buf) &&
+        uint8_t buf[1280];
+        const unsigned length = otMessageGetLength(msg);
+        if (length >= 48 && length <= sizeof(buf) && otMessageRead(msg, 0, buf, length) == length &&
             buf[6] == Ip6::kProtoIcmp6 && buf[40] == Ip6::Icmp6Header::kTypeEchoReply)
         {
             unsigned id = (buf[44] << 8) | buf[45];
@@ -212,7 +213,7 @@ struct Echo
                          !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
                          echo.Expected(id) && !echo.arrived[id]);
 #ifdef OPENBR_WEIGHT_WIRE
-            VerifyOrQuit(!echo.blocked[id]);
+            VerifyOrQuit(length == weight_wire_length() && !echo.blocked[id]);
             if (gateway == 'B' && echo.stoppedB)
             {
                 VerifyOrQuit(echo.peerAt[id]);

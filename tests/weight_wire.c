@@ -1,6 +1,7 @@
 // Isolated lwIP transit. Capture Thread-bound requests and check wired replies.
 #include "weight_wire.h"
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include "lwip/init.h"
 #include "lwip/ip6.h"
@@ -13,17 +14,34 @@ static ip6_addr_t host, peer;
 static uint32_t clock_ms;
 static uint64_t hold_until_ms;
 static unsigned count;
-static uint8_t frames[4][48];
+enum { HEADER_SIZE = 48, MAX_SIZE = 1280 };
+static uint8_t frames[4][MAX_SIZE];
 static const uint8_t *pending_reply;
 
 uint32_t sys_now(void) { return clock_ms; }
 unsigned int lwip_port_rand(void) { return 42; }
 
-static void echo(uint8_t packet[48], unsigned id, unsigned hops)
+unsigned weight_wire_length(void)
 {
-    memset(packet, 0, 48);
+    const char *payload = getenv("OPENBR_WEIGHT_PAYLOAD");
+    if (!payload || !strcmp(payload, "0")) return HEADER_SIZE;
+    assert(!strcmp(payload, "1232"));
+    return MAX_SIZE;
+}
+
+static uint8_t payload_byte(unsigned id, unsigned offset)
+{
+    return (uint8_t)(id + (id >> 8) + offset + (offset >> 8));
+}
+
+static void echo(uint8_t *packet, unsigned id, unsigned hops)
+{
+    unsigned length = weight_wire_length();
+    uint16_t icmp_size = length - 40;
+    memset(packet, 0, HEADER_SIZE);
     packet[0] = 0x60;
-    packet[5] = 8; // ICMPv6 header only
+    packet[4] = icmp_size >> 8;
+    packet[5] = (uint8_t)icmp_size;
     packet[6] = 58;
     packet[7] = hops;
     memcpy(packet + 8, host.addr, 16);
@@ -31,28 +49,30 @@ static void echo(uint8_t packet[48], unsigned id, unsigned hops)
     packet[40] = 128;
     packet[44] = id >> 8;
     packet[45] = id;
-    struct pbuf body = {.payload = packet + 40, .len = 8, .tot_len = 8};
-    uint16_t checksum = ip6_chksum_pseudo(&body, 58, 8, &host, &peer);
+    for (unsigned i = HEADER_SIZE; i < length; ++i) packet[i] = payload_byte(id, i - HEADER_SIZE);
+    struct pbuf body = {.payload = packet + 40, .len = icmp_size, .tot_len = icmp_size};
+    uint16_t checksum = ip6_chksum_pseudo(&body, 58, icmp_size, &host, &peer);
     memcpy(packet + 42, &checksum, 2);
 }
 
 static err_t capture(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
 {
-    uint8_t wire[48], expected[48];
-    assert(p->tot_len == sizeof(wire) && pbuf_copy_partial(p, wire, sizeof(wire), 0) == sizeof(wire));
+    uint8_t wire[MAX_SIZE], expected[MAX_SIZE];
+    unsigned length = weight_wire_length();
+    assert(p->tot_len == length && pbuf_copy_partial(p, wire, length, 0) == length);
     if (pending_reply) {
         assert(out == &eth && ip6_addr_cmp(dst, &host));
         assert(wire[7] + 1 == pending_reply[7] && !memcmp(wire, pending_reply, 7) &&
-               !memcmp(wire + 8, pending_reply + 8, sizeof(wire) - 8));
+               !memcmp(wire + 8, pending_reply + 8, length - 8));
         pending_reply = NULL;
         return ERR_OK;
     }
     assert(out == &mesh && ip6_addr_cmp(dst, &peer));
     unsigned id = (wire[44] << 8) | wire[45];
     echo(expected, id, 63);
-    assert(id && !memcmp(wire, expected, sizeof(wire)));
+    assert(id && !memcmp(wire, expected, length));
     assert(count < sizeof(frames) / sizeof(frames[0]));
-    memcpy(frames[count], wire, sizeof(wire));
+    memcpy(frames[count], wire, length);
     count++;
     return ERR_OK;
 }
@@ -117,33 +137,38 @@ static void set_clock(uint32_t now)
     count = 0;
 }
 
-static void inject(struct netif *in, const uint8_t packet[48])
+static void inject(struct netif *in, const uint8_t *packet)
 {
-    struct pbuf *p = pbuf_alloc(PBUF_LINK, 48, PBUF_RAM);
-    assert(p && pbuf_take(p, packet, 48) == ERR_OK);
+    unsigned length = weight_wire_length();
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, length, PBUF_RAM);
+    assert(p && pbuf_take(p, packet, length) == ERR_OK);
     assert(ip6_input(p, in) == ERR_OK);
 }
 
 unsigned weight_wire_ping(uint16_t id, uint32_t now)
 {
     set_clock(now);
-    uint8_t packet[48];
+    uint8_t packet[MAX_SIZE];
     echo(packet, id, 64);
     inject(&eth, packet);
     return count;
 }
 
-void weight_wire_reply(const uint8_t packet[48])
+void weight_wire_reply(const uint8_t *packet)
 {
-    assert(!pending_reply && packet[0] >> 4 == 6 && !packet[4] && packet[5] == 8 &&
+    unsigned length = weight_wire_length();
+    uint16_t icmp_size = length - 40;
+    assert(!pending_reply && packet[0] >> 4 == 6 && ((packet[4] << 8) | packet[5]) == icmp_size &&
            packet[6] == 58 && packet[7] > 1);
     assert(!memcmp(packet + 8, peer.addr, 16) && !memcmp(packet + 24, host.addr, 16));
     assert(packet[40] == 129 && !packet[41] && (packet[44] || packet[45]) &&
            !packet[46] && !packet[47]);
-    uint8_t icmp[8];
-    memcpy(icmp, packet + 40, sizeof(icmp));
-    struct pbuf body = {.payload = icmp, .len = sizeof(icmp), .tot_len = sizeof(icmp)};
-    assert(ip6_chksum_pseudo(&body, 58, sizeof(icmp), &peer, &host) == 0);
+    unsigned id = (packet[44] << 8) | packet[45];
+    for (unsigned i = HEADER_SIZE; i < length; ++i) assert(packet[i] == payload_byte(id, i - HEADER_SIZE));
+    uint8_t icmp[MAX_SIZE - 40];
+    memcpy(icmp, packet + 40, icmp_size);
+    struct pbuf body = {.payload = icmp, .len = icmp_size, .tot_len = icmp_size};
+    assert(ip6_chksum_pseudo(&body, 58, icmp_size, &peer, &host) == 0);
     // ip6_input is synchronous. Only the Ethernet output callback clears
     // this pointer. Leave the request batch intact while handling replies.
     pending_reply = packet;
