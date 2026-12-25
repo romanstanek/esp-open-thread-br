@@ -315,6 +315,12 @@ int main(int argc, char **argv)
                          !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250") ||
                          !strcmp(transit, "stop-now") || !strcmp(transit, "stop-later") ||
                          !strcmp(transit, "stop-staged") || !strcmp(transit, "stop-isolated") ||
+                         !strcmp(transit, "leader-scan-119") || !strcmp(transit, "leader-wake-119") ||
+                         !strcmp(transit, "leader-scan-130") || !strcmp(transit, "leader-wake-130") ||
+                         !strcmp(transit, "leader-scan-135") || !strcmp(transit, "leader-wake-135") ||
+                         !strcmp(transit, "leader-scan-150") || !strcmp(transit, "leader-wake-150") ||
+                         !strcmp(transit, "leader-poll-119") || !strcmp(transit, "leader-poll-130") ||
+                         !strcmp(transit, "leader-poll-135") || !strcmp(transit, "leader-poll-150") ||
                          !strcmp(transit, "leader-short") || !strcmp(transit, "leader-long") ||
                          !strcmp(transit, "leader-local") || !strcmp(transit, "leader-local-short") ||
                          !strcmp(transit, "leader-watch-119") || !strcmp(transit, "leader-local-119") ||

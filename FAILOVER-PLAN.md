@@ -3821,9 +3821,54 @@ send time. The harness denied 19,157 while A's manager was stopped and
 Of the remaining probes, 414 never reached the peer and one reached it
 without a reply. These are simulated admission and delivery counts.
 At 150 s all 101 lossy runs without a cycle lacked a qualifying
-advertisement throughout. The next useful comparison is to separate
-time spent requalifying A from time waiting for prefix selection,
-preserving the guard against forwarding on an isolated partition.
+advertisement throughout. The following comparison separates qualification
+from prefix selection without changing the partition guard.
+
+### Sampling favored prefixes after a second loss
+
+On 24 December, [the Nexus replay](tests/manager_scan.py) compared
+three sampling schedules on the same 800 seeds and timer combinations
+as above. B stayed passive in all three arms. A still had to qualify
+for at least three seconds. Probes continued once per second on a fixed
+schedule. The control checked every 500 ms outside election retries.
+The wake arm also checked 10 ms after the first positive advertisement
+of the shared OMR if the next regular check had not already succeeded.
+The polling arm used 100 ms checks only from 9 to 10 seconds after
+manager restart. The replay checks the stop, restart, advertisement,
+prefix sequence and traffic before the first possible earlier admission.
+
+| Outage | Restarts | Control misses | Wake misses | Poll misses |
+| --- | ---: | ---: | ---: | ---: |
+| 119 s | 199 | 15,810 | 15,766 | 15,772 |
+| 130 s | 195 | 8,070 | 8,031 | 8,039 |
+| 135 s | 190 | 3,250 | 3,202 | 3,212 |
+| 150 s | 175 | 3,315 | 3,277 | 3,283 |
+
+Across 759 restarts, every sample before the advertisement found the
+expected OMR but lacked the favored on-link prefix. Discovery took
+9–10 seconds. The maximum additional wait to see both prefixes was
+499 ms for the control, 10 ms with a wake and 99 ms with faster polling.
+Control and wake each used 15,538 samples from restart through readiness.
+Polling used 18,508. These counts exclude subsequent worker activity.
+
+The wake recovered 170 individual replies and lost one that had
+succeeded. Polling recovered 140 and lost the same one. Board-timer
+seed 82 at 130 seconds gained probes 431 and 514 and lost 515.
+The peer changed from child to router between 514 and 515 in the
+earlier arms. No seed lost more replies overall. Each arm missed
+another 124 during the extended default-timer 119 s follow-up.
+
+This simulation observes ungated Ethernet output and models a 10 ms
+worker delay. It does not measure scheduling, DAD or physical transit.
+On Backbone TMF builds, the first advertisement must wait for installed
+routes. The [initial advertisement gate](main/infra.c) now requests
+one nonblocking worker sample per manager lifetime when the previous
+on-link prefix was missing and both favored /64s are available. That
+attempt still refuses the advertisement. Only a subsequent evaluation
+can approve it after the usual checks. Host tests exercised both roles,
+missing prefixes, changed partition, a full queue and tentative address
+handling. All four Backbone TMF profiles built and verified locally.
+Actual recovery time on these builds remains unmeasured.
 
 ### Pausing a returning gateway in the child role
 

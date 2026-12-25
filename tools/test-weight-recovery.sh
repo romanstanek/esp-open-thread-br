@@ -113,4 +113,5 @@ python3 tests/manager_second.py "$build"
 python3 tests/manager_silence.py "$build"
 python3 tests/manager_contact_test.py
 python3 tests/manager_contact.py "$build"
+python3 tests/manager_scan.py "$build"
 python3 tests/manager_renumber.py "$build"

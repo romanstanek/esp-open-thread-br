@@ -1,3 +1,5 @@
+#include "manager_scan.hpp"
+
 // B withdrew its routing manager but is still Thread leader. Continue
 // the same Ethernet stream through a second, independent radio cut.
 static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live,
@@ -11,6 +13,15 @@ static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader,
                           !strcmp(suffix, "0") ? 0 : 150000;
     const bool hold = strcmp(mode, "leader-plain") != 0;
     const unsigned start = Now(), offset = start - echo.cut;
+    const bool wake = !strncmp(mode, "leader-wake-", 12);
+    const bool poll = !strncmp(mode, "leader-poll-", 12);
+    const bool scan = poll || wake || !strncmp(mode, "leader-scan-", 12);
+    ManagerScan monitor{a, live, start, wake};
+    if (scan)
+    {
+        printf("scan_start wake=%d poll=%d\n", wake, poll);
+        sim.SetInfraIfImpairmentHook(ManagerScan::Observe, &monitor);
+    }
     auto *p = &peer.GetInstance();
     auto *ot = leader.ot;
     VerifyOrQuit(offset == Echo::kRegular * 1000 && echo.sent == Echo::kRegular && !echo.extra &&
@@ -83,12 +94,25 @@ static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader,
                 wire.Hold(now);
             }
         }
+        if (monitor.due && ms+1 >= monitor.due)
+        {
+            printf("scan_wake ms=%u next=%u\n", ms+1, next-offset);
+            monitor.due = 0;
+            next = now;
+        }
         if (now >= next || current != role)
         {
+            const bool wasRunning = running;
             handoff.Poll(leader, live, peer, now, running, true);
+            if (scan) monitor.Sample(ms+1, wasRunning, running, handoff.installed);
             if (handoff.installed && leader.partition.retry_until_ms &&
                 lab_retry_queries(ot, &live.omr, now, leader.retained, &leader.partition)) ++restarts;
             next = now + (lab_retry_due(&leader.partition, now) ? 100 : 500);
+            if (poll && monitor.restarted)
+            {
+                const unsigned elapsed = ms + 1 - monitor.restarted;
+                if (elapsed >= 9000 && elapsed < 10000) next = now + 100;
+            }
         }
         if (wire.holding)
         {
@@ -108,6 +132,7 @@ static void SecondLoss(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader,
             ++stable;
         else stable = 0;
     }
+    if (scan) sim.SetInfraIfImpairmentHook(nullptr);
     for (unsigned id = Echo::kRegular + 1; id <= echo.sent; ++id)
     {
         VerifyOrQuit(!echo.arrived[id] || echo.via[id] == 'A');

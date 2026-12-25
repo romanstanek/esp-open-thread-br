@@ -121,6 +121,11 @@ misses fell from 30,445 to 24,697 against passive controls.
 reduced misses to 23,912, with 23,497 probes denied before forwarding
 was ready. This remains a simulation-only experiment.
 
+[Sampling after prefix selection](FAILOVER-PLAN.md#sampling-favored-prefixes-after-a-second-loss)
+recovered a net 169 replies across 800 simulated comparisons with B
+passive. All four Backbone TMF profiles now build with a worker wake
+while the first advertisement is held. Physical timing remains open.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from

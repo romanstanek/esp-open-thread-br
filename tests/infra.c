@@ -3525,7 +3525,30 @@ static void initial_ra_tests(void)
         assert(infra_start(start) == OT_ERROR_NONE);
         step(now + 1);
         assert(!initial_ra_ready());
+        no_favored_link = true;
         step(now + 3000);
+        assert(current.up && !rx->count);
+        assert(!initial_ra_ready() && !rx->count);
+        no_favored_link = false;
+        no_omr = true;
+        assert(!initial_ra_ready() && !rx->count);
+        no_omr = false;
+        id++;
+        assert(!initial_ra_ready() && !rx->count);
+        id--;
+        const unsigned queued = i ? 8 : 0;
+        for (unsigned j = 0; j < queued; ++j) {
+            struct pending_nd item = {.session = j + 1};
+            assert(xQueueSend(rx, &item, 0));
+        }
+        assert(!initial_ra_ready() && rx->count == (queued ? queued : 1));
+        assert(!initial_ra_ready() && rx->count == (queued ? queued : 1));
+        step(now + 10);
+        for (unsigned j = 1; j < queued; ++j) {
+            struct pending_nd item;
+            assert(xQueueReceive(rx, &item, 0) && item.session == j + 1 && !item.msg);
+        }
+        assert(!rx->count);
         assert(current.up && onlink.tentative && !initial_ra_ready());
         delay_auto_dad = auto_tentative = false;
         check_ra_before_relock = true;
