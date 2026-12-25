@@ -13,6 +13,7 @@ from runpy import run_path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_deadlines import analyze, mesh_context, mesh_windows, paired_windows, windows, wired_context
 from soak_fixtures import mesh
+from soak_gaps import intervals
 import soak_routes
 
 
@@ -35,6 +36,33 @@ def wired_round(i, s3, waveshare, *, spacing_us=1_000_000):
 
 
 class Deadlines(unittest.TestCase):
+    def test_gaps(self):
+        rounds = [t + timedelta(seconds=9) for t in round_times(261)]
+        pairs = []
+        for i in range(len(rounds)):
+            a, b = wired_round(i, (10, 20), (30, 40))
+            if i == 0:
+                a.rtts = (1000, 20)
+                a.received[0] = b.sent[0] + timedelta(microseconds=2)
+            if i == 10:
+                a.sent = []
+                a.rtts = (None, 20)
+                del a.received[0]
+            pairs.extend((a, b))
+        rows = intervals(pairs, rounds, "soak", {20})
+        first, lost = rows["events"]
+        # Match every tenth round through 240 inclusive, excluding both losses.
+        self.assertEqual(first["controls"], dict(count=22, median_us=3980000,
+                                                p95_us=3980000, at_least_as_large=22))
+        self.assertEqual(first["gap_us"], -2)
+        self.assertTrue(first["truncated_before"])
+        self.assertFalse(first["truncated_after"])
+        self.assertTrue(lost["wired_loss"])
+        self.assertEqual(lost["controls"]["count"], 23)
+        self.assertIsNone(intervals(pairs[:2], rounds[:1], "soak", set())["events"][0]["controls"])
+        with self.assertRaises(ValueError):
+            intervals(pairs[:-1], rounds, "soak", set())
+
     def test_wired_outstanding(self):
         # The measured send spacing differs from the nominal one-second interval.
         for offset, label in ((-5001, "no"), (-5000, "uncertain"), (0, "uncertain"),

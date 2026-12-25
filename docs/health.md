@@ -2221,6 +2221,7 @@ callback and exclude the host Ethernet path.
 | Control | Output accepted | On time | 149.824–167.144 | 0 |
 | Reject output before enqueue | Output error | Missing | 146.664–171.464 | 0 |
 | Miss wake after enqueue | Output error | Late | 228.552–251.000 | 0 |
+| Defer service after successful wake | Output accepted | Late | 228.552–251.000 | 0 |
 | Delay request fragment 1.2 s | No request | Missing | 146.664–171.464 | 1 |
 | Discard request fragment at receiver | No request | Missing | 146.664–171.464 | 1 |
 
@@ -2240,6 +2241,13 @@ both replies in order. The first arrived at B 1,146.664–1,171.464 ms
 after injection. The ESP adapter maps notification failure to an lwIP
 output error even though the queue retained the packet. This differs
 from the forced pre-enqueue rejection, which never submitted a reply.
+
+In a matched control the first notification succeeded, but the worker
+waited until both replies were queued. Just before draining, this arm
+had two pending wakes and the failed-wake arm had one. Both enqueue
+times and both reply times matched to the microsecond in all 100 seed
+pairs. A peer output result and wake count distinguish these two
+simulated paths even when the gateway receives identical timings.
 
 In physical round 5347, the first full-size Waveshare reply took
 1,085.029 ms and arrived 74.884 ms after the timeout notice. The
@@ -2563,6 +2571,35 @@ arrived at least 533.067 ms before that send. A ±10 ms band gives
 the same result. All 11 pairs retained reply order and hop limit.
 The closest two receipts were 25.378 ms apart. These host timestamps
 cannot isolate a radio stall, buffering or a host scheduling delay.
+
+#### Time after slow wired replies
+
+Run `python3 -B tools/soak_gaps.py soak "$CAPTURE" --rounds 5560`
+against the 23 December capture. This diagnostic replays the validated
+progress prefix, retains health issues and cannot qualify a run. It
+measures from the last receipt in each pair, even for reordered replies.
+For S3 the endpoint is the first Waveshare send estimated from its
+receipt and RTT. If that reply is lost the gap is unavailable. For
+Waveshare the endpoint is round completion, including both mesh waits.
+
+Controls within two hours on either side match board, payload and poll
+phase. They require four subsecond wired replies and both mesh successes.
+The table uses microseconds and nearest-rank p95. The final window
+ends early at the selected prefix boundary.
+
+| Round | Board | Outcome | Gap | Controls | Median | p95 |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 762 | S3 | Late | 34,514 | 47 | 39,868 | 43,267 |
+| 1028 | S3 | Late | 39,580 | 47 | 38,200 | 53,734 |
+| 1223 | Waveshare | Late | 2,825,150 | 46 | 2,833,607.5 | 2,842,213 |
+| 5259 | Waveshare | First reply missing | 4,400,579 | 47 | 2,836,208 | 2,841,502 |
+| 5347 | Waveshare | Late | 2,839,245 | 45 | 2,836,519 | 2,841,593 |
+
+All four late pairs finished below the matched gap p95, as did all
+eight in the first 1,160 rounds of 22 December. The single loss had
+a 1,564,371 µs excess over its median. The interval includes time
+waiting for ping6 to exit after partial delivery. Without a timestamp
+for that exit, this excess cannot be assigned to the mesh or host.
 
 #### Compare the elapsed time around mesh timeouts
 

@@ -338,8 +338,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 46 hours 20 minutes, 557 health samples covered
-22,239 of 22,240 wired replies and 11,119 of 11,120 mesh replies.
+zero-loss check. After 46 hours 25 minutes, 558 health samples covered
+22,279 of 22,280 wired replies and 11,139 of 11,140 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -352,15 +352,23 @@ retries added a sender error. Every second echo succeeded. The physical
 cause remains open. A [completed capture replay](docs/health.md#completed-wired-and-mesh-loss-diagnosis)
 can now verify both types of loss together for diagnosis.
 
-In [500 additional pairs through peer lwIP and the ESP queue](docs/health.md#full-size-peer-output-and-fragment-recovery),
+In [600 additional pairs through peer lwIP and the ESP queue](docs/health.md#full-size-peer-output-and-fragment-recovery),
 output rejection, fragment delay and receiver discard produced identical
 loss and second-reply timings in every matched seed. Only the fragment
 faults added a receive error. A failed queue wake produced a late
-reply despite a local output error. Capture peer receipt and both
+reply despite a local output error. Delaying service after a successful
+wake gave identical reply timings in all 100 matched seeds.
+Capture peer receipt and both
 gateway traces alongside MAC counters in the next isolated pair.
 Physical round 5347 had a late Waveshare reply at 1,085.029 ms.
 Both replies arrived in order and all four IP error counters stayed
 flat on both transmit and receive.
+
+Across two physical captures, [intervals after late replies](docs/health.md#time-after-slow-wired-replies)
+stayed below the matched p95 for all 12 late pairs. After the loss in
+round 5259, completion took 1.56 seconds longer than the matched median.
+Record ping process exit separately from the next mesh probe to isolate
+the source of that extra time.
 
 All four incremental Backbone TMF images now include
 [`lab fragtimeouts`](docs/health.md#recording-full-size-reassembly-timeouts).

@@ -114,7 +114,7 @@ class HostPair:
     hops: dict
 
 
-def host_pairs(original, origin, polls, rounds, mode):
+def host_pairs(original, origin, polls, rounds, mode, *, wired_losses=None):
     seen = set()
     per_poll = MODES[mode][1] // 30
     with TextIOWrapper(BytesIO(original), encoding="ascii") as stream:
@@ -124,13 +124,17 @@ def host_pairs(original, origin, polls, rounds, mode):
                 earliest = max(earliest, rounds[i-1])
             for name, size in zip(("s3", "waveshare"), (8, 1232) if i % 2 else (1232, 8)):
                 clock = PingClock(stream, completed)
-                _, peer, notice, rtts, end = wired_pair(clock, size, seen, completed, earliest, nan_events=[])
-                yield HostPair(i, name, size, peer, notice, rtts, earliest, clock.sends(rtts),
+                lost = f"{name[0]}{size}" in (wired_losses or {}).get(i, ())
+                _, peer, notice, rtts, end = wired_pair(clock, size, seen, completed, earliest,
+                                                        nan_events=[], lost_first=lost)
+                # A lost sequence zero leaves the first send time unknown.
+                sent = [] if lost else clock.sends(rtts)
+                yield HostPair(i, name, size, peer, notice, rtts, earliest, sent,
                                clock.received, clock.hops)
                 earliest = end
 
 
-def diagnostic_pairs(directory, root, mode, btmf, *, mesh_rtts=None):
+def diagnostic_pairs(directory, root, mode, btmf, *, mesh_rtts=None, allow_wired_loss=False):
     """Verified progress only. Never expose a boundary usable for endurance acceptance."""
     require(mesh_rtts is None or (isinstance(mesh_rtts, list) and not mesh_rtts), "expected empty RTT list")
     wired = directory / "wired.txt"
@@ -139,19 +143,22 @@ def diagnostic_pairs(directory, root, mode, btmf, *, mesh_rtts=None):
     original_mesh = mesh.read_bytes()
     history = directory / "timeline.jsonl"
     raw = history.read_bytes()
+    wired_losses = {} if allow_wired_loss else None
     with TextIOWrapper(BytesIO(raw), encoding="ascii") as stream:
-        origin, _, polls, rounds = timeline(stream, mode, progress=True, mesh_losses={})
+        origin, _, polls, rounds = timeline(stream, mode, progress=True, mesh_losses={}, wired_losses=wired_losses)
     validated = [] if mesh_rtts is not None else None
-    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True, mesh_rtts=validated)
+    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True,
+                    diagnose_wired=allow_wired_loss, mesh_rtts=validated)
     probes = result["probes"]
-    require(not result["health_issues"] and len(rounds) == probes["rounds"], "inconsistent health or rounds")
+    require((allow_wired_loss or not result["health_issues"]) and len(rounds) == probes["rounds"],
+            "inconsistent health or rounds")
     require(wired.read_bytes().startswith(original) and history.read_bytes().startswith(raw)
             and mesh.read_bytes().startswith(original_mesh),
             "evidence changed during replay")
-    pairs = list(host_pairs(original, origin, polls, rounds, mode))
+    pairs = list(host_pairs(original, origin, polls, rounds, mode, wired_losses=wired_losses))
     values = defaultdict(list)
     for pair in pairs:
-        values[f"wired_{pair.board}_{pair.size}"].extend(pair.rtts)
+        values[f"wired_{pair.board}_{pair.size}"].extend(ms for ms in pair.rtts if ms is not None)
     require(sum(map(len, values.values())) == probes["wired_replies"], "wired count mismatch")
     expected = {k: v for k, v in probes["latency"].items() if k.startswith("wired_")}
     require({k: latency_summary(v) for k, v in values.items()} == expected, "wired latency mismatch")

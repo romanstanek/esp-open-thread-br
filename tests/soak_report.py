@@ -13,6 +13,7 @@ from soak_fixtures import TASKS, add_echo_history, mesh, record, wired
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_boot import inspect as inspect_boot
 from soak_activity import analyze as activity
+from soak_gaps import analyze as gaps
 from soak_probes import verify_probes
 from endurance import ip_delta
 from fleet_endurance import fleet
@@ -680,6 +681,7 @@ def exercise_mesh_loss(root, follow):
         return report(root, follow, "endurance", progress=True, diagnose_loss=True, diagnose_wired=True)
 
     reject(diagnostic)  # full reply counters still present
+    reject(lambda: gaps(root, follow, "endurance"))
     gateway = root / "mp10.log"
     before = gateway.read_text()
     last = re.findall(r" replies=(\d+) denied=", before)[-1]
@@ -721,6 +723,13 @@ def exercise_mesh_loss(root, follow):
         peer.write_text(rows)
         replayed = diagnostic()
         assert replayed["health_issues"] == ["waveshare"] and not replayed["passed"]
+        timing = gaps(root, follow, "endurance")
+        assert timing["diagnostic_only"] and not timing["passed"] and timing["health_issues"] == ["waveshare"]
+        event, = [e for e in timing["events"] if e["wired_loss"]]
+        assert event["wired_loss"] and event["round"] == 19 and event["board"] == "waveshare"
+        assert timing["unavailable_gaps"] == [dict(round=19, board="s3")]
+        prior = gaps(root, follow, "endurance", limit=19)
+        assert all(e["round"] < 19 and not e["wired_loss"] for e in prior["events"])
         assert replayed["frag_intervals_observed"] == dict(waveshare=2, mp10=0, p4=0, s3=0)
         loss, = replayed["probes"]["wired_losses"]
         assert loss["interval_frag_timeouts"]["waveshare"] == dict(request=1, reply=0)

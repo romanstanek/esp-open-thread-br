@@ -36,9 +36,10 @@ static int WiredEcho(Core &sim, Trial::Path &path, const Ip6::Address &other)
     const char *mode = getenv("WIRED_ECHO");
     VerifyOrQuit(mode);
     const bool reject = !strcmp(mode, "reject"), stall = !strcmp(mode, "stall");
+    const bool defer = !strcmp(mode, "defer"), held = stall || defer;
     const bool delay = !strcmp(mode, "delay");
     const bool discard = !strcmp(mode, "discard"), partial = delay || discard;
-    VerifyOrQuit(reject || stall || partial || !strcmp(mode, "clean"));
+    VerifyOrQuit(reject || held || partial || !strcmp(mode, "clean"));
     otIp6SetReceiveCallback(gateway, Trial::Reply, &path);
     t.seq = 0;
     t.bytes = 56;
@@ -98,12 +99,19 @@ static int WiredEcho(Core &sim, Trial::Path &path, const Ip6::Address &other)
         bool refuse = reject && seq == 1, missed = stall && seq == 1;
         int size = wired_peer_echo(host.packet, refuse, missed, echo_queue_push_sized);
         VerifyOrQuit(size == (refuse || missed ? 0 : 1280));
-        VerifyOrQuit(echo_queue_depth() == (refuse ? 0u : stall && seq == 2 ? 2u : 1u));
-        VerifyOrQuit(echo_queue_wakes() == unsigned(!refuse && !missed));
-        echo_queue_drain();
-        VerifyOrQuit(echo_queue_depth() == unsigned(missed) && !echo_queue_wakes());
+        VerifyOrQuit(echo_queue_depth() == (refuse ? 0u : held && seq == 2 ? 2u : 1u));
+        VerifyOrQuit(echo_queue_wakes() == unsigned(!refuse && !missed) + unsigned(defer && seq == 2));
+        if (held)
+            printf("wired_queue seq=%u output=%d depth=%u wakes=%u at_us=%llu\n", seq, size,
+                   echo_queue_depth(), echo_queue_wakes(),
+                   static_cast<unsigned long long>(sim.GetNowMicro64() - t.sentUs));
+        // A successful first wake stays pending in the deferred-service arm.
+        // The second wake triggers the same drain as in the failed-wake arm.
+        if (!(defer && seq == 1)) echo_queue_drain();
+        VerifyOrQuit(echo_queue_depth() == unsigned(held && seq == 1) &&
+                     echo_queue_wakes() == unsigned(defer && seq == 1));
         sim.AdvanceTime(1000 - elapsed);
-        VerifyOrQuit(t.delivered == (!refuse && !missed));
+        VerifyOrQuit(t.delivered == (!refuse && !(held && seq == 1)));
         if (seq == 1) history.push_back(t);
     }
     sim.SetRadioImpairmentHook(nullptr);
@@ -122,7 +130,7 @@ static int WiredEcho(Core &sim, Trial::Path &path, const Ip6::Address &other)
     VerifyOrQuit(first.delivered == !(reject || partial) && (!first.delivered || first.returned == first.selected));
     VerifyOrQuit(t.delivered && t.returned == t.selected && t.replyUs > t.sentUs && t.replyUs - t.sentUs <= 1000000);
     if (first.delivered) VerifyOrQuit(first.replyUs > first.sentUs && first.replyUs < t.replyUs &&
-                              (first.replyUs > t.sentUs) == stall);
+                              (first.replyUs > t.sentUs) == held);
     auto check = [](otInstance *node, const otIpCounters &prior, unsigned errors) {
         auto &after = *otThreadGetIp6Counters(node);
         VerifyOrQuit(after.mRxFailure - prior.mRxFailure == errors && after.mTxFailure == prior.mTxFailure);
