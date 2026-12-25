@@ -3627,6 +3627,66 @@ disabled. This bounded interval ends before the default
 120-second Network ID timeout. It does not test prolonged leader loss,
 physical Ethernet routing or a real power cut.
 
+### A second leader loss after withdrawal
+
+The [second isolation test](tests/manager_second.py) continues the
+staged withdrawal at 285 seconds. B still leads Thread with its routing
+manager disabled. A is the sole gateway. The model gives qualified A
+local leader weight 66. A and the peer retain the 120-second Network
+ID timeout. B keeps the earlier experimental 30-second setting.
+All 360 additional probes per seed enter A at one-second intervals.
+B's receive counter must stay fixed during the cut and increase after
+radio contact resumes. A, B and the peer must finish on one partition
+with one leader for at least 30 seconds, A publishing both routes and
+the original peer address still valid and preferred.
+
+Run `tools/test-weight-recovery.sh` with and without `--board-timers`.
+On 24 December, 100 matched seeds per timer profile gave the following
+counts. Assign each probe by send time. A missing reply never reached
+the simulated Ethernet output by the end. Late means a received reply
+took more than a second.
+
+| Timers | B out of range | Promotion handling | B return | Missing while away | Late while away | Missing after return | Runs losing probes after return |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| Board | 90 s | No election | Normal | 0 | 0 | 323 | 4 |
+| Board | 150 s | Requalify | Normal | 1,465 | 0 | 1,601 | 88 |
+| Board | 150 s | Hold | Normal | 17 | 55 | 1,853 | 85 |
+| Board | 150 s | Hold | Fresh attachment | 17 | 55 | 0 | 0 |
+| Default | 90 s | No election | Normal | 0 | 0 | 115 | 2 |
+| Default | 150 s | Requalify | Normal | 1,460 | 0 | 2,059 | 90 |
+| Default | 150 s | Hold | Normal | 12 | 67 | 1,462 | 90 |
+| Default | 150 s | Hold | Fresh attachment | 12 | 67 | 0 | 0 |
+
+The 90-second arm sent 9,000 probes during isolation and 27,000 after
+return per profile. Each longer arm sent 15,000 and 21,000. The
+[harness](tests/manager_second.hpp) checks matching observations up to
+the first intervention. With board timers A became leader 120.046 to
+134.564 seconds after the cut. With default timers the range was
+112.449 to 134.478 seconds. Leader information already had an age at
+the cut. The timeout does not start when the test moves B.
+
+The hold arm uses the five-second election window, three-second packet
+lifetime, neighbor checks and real lwIP input queue. The other control
+requalifies A on its new partition without retaining the installed
+routes. Holding reduced losses during isolation in every seed. Of 156
+queued requests with board timers, one expired. Two of 166 expired
+with default timers. No address query restart was recorded.
+
+With a normal return after 150 seconds, every run ending with B as
+leader lost probes after reunion. Every run ending with A as leader
+had none after reunion. With board timers and the hold, A denied 1,783
+requests across the runs while its routes were unavailable. The loss
+on reunion can exceed the loss during election.
+
+The fresh attachment control disables and immediately re-enables Thread
+on simulated B just before it moves back. A remained leader and all
+21,000 subsequent probes returned in each profile. This intervention
+assumes the test driver knows the reunion time. It is neither an
+automatic device policy nor a recommendation to cycle a live interface.
+The simulation uses millisecond role observations and synchronous
+route application. It omits physical radio, host route selection, RTOS
+scheduling and any services affected by detachment.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

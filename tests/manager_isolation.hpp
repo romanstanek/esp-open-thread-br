@@ -1,6 +1,7 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "manager_transit.hpp"
 #include "manager_return.hpp"
+#include "manager_second.hpp"
 #endif
 
 // The permanent-loss harness assumes a single promotion. Stop its
@@ -81,6 +82,8 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     AddressTimeline timeline;
     WeightIngress requests;
     ManagerReturn handoff;
+    const bool second = transit && !strncmp(transit, "leader-", 7);
+    if (second) handoff.stop = "stop-staged";
     handoff.peerControl = transit && !strcmp(transit, "peer-return");
     if (transit && !strncmp(transit, "retry-", 6)) handoff.delay = atoi(transit + 6);
     handoff.survivor = transit && !strcmp(transit, "survivor-250");
@@ -187,12 +190,13 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     if (renumber) timeline.Finish(leader, live, echo);
     if (transit)
     {
-        echo.readyA = nullptr;
         if (returning) handoff.Finish(a, b, peer, echo, cut);
         VerifyOrQuit(requests.submitted + handoff.denied == 285);
         for (unsigned id = 1; id <= echo.sent; ++id)
             printf("transit id=%u arrival_ms=%u via=%c peer_ms=%d\n", id, echo.arrived[id] ? echo.arrived[id] - cut : 0,
                    echo.via[id] ? echo.via[id] : '-', echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);
+        if (second) SecondLoss(sim, a, b, peer, leader, live, handoff, requests, echo, running, transit);
+        echo.readyA = nullptr;
     }
 #endif
     index = 0;

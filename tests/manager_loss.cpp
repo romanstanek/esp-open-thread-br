@@ -165,12 +165,12 @@ struct Echo
     const bool *readyA = nullptr;
     bool stoppedB = false;
     unsigned cut = 0;
-    bool blocked[301]{};
+    static constexpr unsigned kRegular = 285, kExtension = 360;
+    bool blocked[kRegular + kExtension + 1]{};
     unsigned sent = 0, first = 0, count = 0;
-    unsigned arrived[301]{};
-    char via[301]{};
-    unsigned peerAt[301]{};
-    static constexpr unsigned kRegular = 285;
+    unsigned arrived[kRegular + kExtension + 1]{};
+    char via[kRegular + kExtension + 1]{};
+    unsigned peerAt[kRegular + kExtension + 1]{};
     unsigned extra = 0;
     bool Expected(unsigned id) const
     {
@@ -308,6 +308,8 @@ int main(int argc, char **argv)
                          !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250") ||
                          !strcmp(transit, "stop-now") || !strcmp(transit, "stop-later") ||
                          !strcmp(transit, "stop-staged") || !strcmp(transit, "stop-isolated") ||
+                         !strcmp(transit, "leader-short") || !strcmp(transit, "leader-long") ||
+                         !strcmp(transit, "leader-plain") || !strcmp(transit, "leader-reattach") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
             continue;
         }

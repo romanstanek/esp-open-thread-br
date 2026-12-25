@@ -110,7 +110,7 @@ struct ManagerReturn
         return Published(peer, rloc, live.omr) && Route(peer, rloc, OT_ROUTE_PREFERENCE_MED);
     }
 
-    void Poll(Gateway &leader, Gateway &live, Node &peer, unsigned ms, bool &running)
+    void Poll(Gateway &leader, Gateway &live, Node &peer, unsigned ms, bool &running, bool wake = false)
     {
         auto ot = leader.ot;
         auto role = otThreadGetDeviceRole(ot);
@@ -121,7 +121,7 @@ struct ManagerReturn
             VerifyOrQuit(role == OT_DEVICE_ROLE_ROUTER);
             router = ms;
         }
-        if (allowed && ms % 500) return;
+        if (allowed && !wake && ms % 500) return;
         if (!allowed) leader.partition = {};
         bool neighbor = allowed && lab_neighbor_ready(ot, false, ms, leader.retained, &leader.partition);
         bool eligible = allowed && lab_partition_ready(&leader.partition, otThreadGetPartitionId(ot), neighbor, ms);

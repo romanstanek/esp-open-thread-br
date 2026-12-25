@@ -99,7 +99,14 @@ the restored gateway carried all 9,000 probes per timer profile while
 the survivor was out of radio range for 45 seconds. In separate runs
 after route withdrawal, a fresh echo through the restored gateway at
 900 ms recovered 49/49 board-timer and 46/46 default-timer misses.
-Physical withdrawal and longer leader loss remain open.
+Physical withdrawal and prolonged leader loss remain open on hardware.
+
+During a [second simulated leader loss](FAILOVER-PLAN.md#a-second-leader-loss-after-withdrawal),
+the election hold reduced misses during 150 seconds of isolation from
+1,465 to 17 across 100 board-timer runs. Reunion produced another
+1,853 misses. A simulated fresh attachment of the returning leader
+avoided those reunion losses. It requires advance knowledge of the
+return time and has no physical validation.
 
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.

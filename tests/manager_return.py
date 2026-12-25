@@ -9,8 +9,9 @@ import sys
 from manager_transit import END, SWITCH, parse_replies, spread
 
 
-def parse(log, checked):
-    lines = log.read_text().splitlines()
+def parse(log, checked, *, lines=None):
+    if lines is None:
+        lines = log.read_text().splitlines()
 
     def require(ok):
         if not ok:
