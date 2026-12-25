@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from soak_fixtures import mesh
+from soak_fixtures import lose_first_wave, mesh
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import soak_calls as calls
 
@@ -74,17 +74,7 @@ class CallTiming(unittest.TestCase):
             self.replay()
 
     def test_loss(self):
-        timeline = self.root / "timeline.jsonl"
-        timeline.write_text(timeline.read_text().replace('"w1232": true', '"w1232": false'))
-        lan = self.root / "wired.txt"
-        lines = lan.read_text().splitlines()
-        lines[-6] = "12:00:38.000000 Request timeout for seq 0"
-        lines[-5] = lines[-5].replace("38.000000", "38.032000")
-        lines[-2] = "2 packets transmitted, 1 packets received, 50.0% packet loss"
-        lines[-1] = "round-trip min/avg/max/std-dev = 32.000/32.000/32.000/nan ms"
-        lan.write_text("\n".join(lines) + "\n")
-        gateway = self.root / "mp10.log"
-        gateway.write_text(gateway.read_text().replace("replies=8", "replies=7"))
+        lose_first_wave(self.root)
         for code in (0, 1):
             self.rows[1]["calls"]["waveshare"][2] = code
             event, = self.replay()["events"]

@@ -174,6 +174,7 @@ python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/route_events.py
 python3 tests/soak_routes.py
+python3 tests/soak_neighbors.py
 python3 tests/soak_wire.py
 python3 tests/soak_tap.py
 python3 tests/route_failure.py

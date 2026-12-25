@@ -9,12 +9,13 @@ import sys
 import tempfile
 import unittest
 
-from soak_fixtures import TASKS, mesh, record, wired
+from soak_fixtures import TASKS, lose_first_wave, mesh, record, wired
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from fleet_endurance import HOST_LINKS, build_directory
 from soak_paths import mesh_by_target, summarize
+from soak_report import report
 
 
 def smoke(root):
@@ -173,6 +174,36 @@ class Paths(unittest.TestCase):
                 self.assertEqual(error.returncode, 2)
                 self.assertFalse(error.stdout)
                 self.assertNotIn("private-marker", error.stderr)
+            log.write_text(good)
+            lose_first_wave(root)
+            for flags in (["--progress", "--diagnose-loss"], ["--progress", "--diagnose-wired"],
+                          ["--diagnose-loss", "--diagnose-wired"]):
+                self.assertEqual(subprocess.run(route_cmd + flags, capture_output=True).returncode, 2)
+            mixed = route_loss + ["--diagnose-wired"]
+            result = json.loads(subprocess.check_output(mixed))
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["wired_losses"], [dict(round=1, board="waveshare", payload=1232,
+                                                            second_rtt_ms=32, window="stable")])
+            self.assertEqual(result["lookup_pairs"], {"host": 2, "prefix": 1})
+            self.assertEqual(result["send_spacing"]["other_pairs"]["count"], 3)
+            self.assertEqual(result["mesh_windows"], {"stable": 1, "uncovered": 1})
+            self.assertEqual(len(result["mesh_losses"]), 1)
+            lan = root / "wired.txt"
+            prefix, last = lan.read_text().rsplit("PING6(", 1)
+            last = last.replace("38.032000", "39.032000").replace("32.000", "1032.000")
+            lan.write_text(prefix + "PING6(" + last)
+            late, = json.loads(subprocess.check_output(mixed))["slow_replies"]
+            self.assertTrue(late["timeout_notice"])
+            self.assertIsNone(late["send_spacing_ms"])
+            self.assertEqual(late["lookup"], "unknown_send")
+            probes = report(root, root, "smoke", progress=True, diagnose_loss=True, diagnose_wired=True)["probes"]
+            self.assertEqual(probes["wired_interim_timeouts"], 0)
+            self.assertTrue(probes["slowest_wired_at_least_1s"][0]["pair_timeout_notice"])
+            table = root / "table"
+            rows = table.read_text().splitlines()
+            rows[38] = rows[38].replace("fe80::a", "fe80::b")
+            table.write_text("\n".join(rows) + "\n")
+            self.assertEqual(json.loads(subprocess.check_output(mixed))["wired_losses"][0]["window"], "unstable")
 
 
     def route_replay(self, root):

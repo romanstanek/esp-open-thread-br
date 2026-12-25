@@ -351,21 +351,24 @@ def exercise_completed_loss(root):
     # Keep the mesh failure at 981 and lose the first Waveshare echo in
     # the last pair. The closing sample brackets both MP10 status polls.
     gateway = root / "mp10.log"
-    saved = {path: path.read_text() for path in (timeline_path, lan, gateway)}
+    saved = {path: path.read_text() for path in (timeline_path, lan, gateway, radio)}
     mixed = lines.copy()
     last = json.loads(mixed[-3])
     assert last["probes"] == 5759 and last["results"]["w1232"] is True
     last["results"]["w1232"] = False
     mixed[-3] = json.dumps(last) + "\n"
     mixed[-1] = json.dumps(dict(final, probe_anomalies=2)) + "\n"
-    prefix, pair = saved[lan].rsplit("PING6(", 1)
-    pair = pair.splitlines(keepends=True)
-    assert pair[0].startswith("1280=") and "icmp_seq=1" in pair[2]
-    pair[1] = pair[2].split()[0] + " Request timeout for seq 0\n"
-    pair[2] = pair[2].replace(".005759 ", ".037759 ")
-    pair[5] = pair[5].replace("2 packets received, 0.0%", "1 packets received, 50.0%")
-    pair[6] = pair[6].replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
-    wire = prefix + "PING6(" + "".join(pair)
+    def lost_first(raw, size):
+        pair = raw.splitlines(keepends=True)
+        assert pair[0].startswith(f"{size+48}=") and "icmp_seq=1" in pair[2]
+        pair[1] = pair[2].split()[0] + " Request timeout for seq 0\n"
+        pair[2] = pair[2].replace(".005759 ", ".037759 ")
+        pair[5] = pair[5].replace("2 packets received, 0.0%", "1 packets received, 50.0%")
+        pair[6] = pair[6].replace("30.000/31.000/32.000/1.000", "32.000/32.000/32.000/nan")
+        return "PING6(" + "".join(pair)
+
+    prefix, small, large = saved[lan].rsplit("PING6(", 2)
+    wire = prefix + "PING6(" + small + lost_first(large, 1232)
     assert saved[gateway].count(" replies=23040 denied=") == 2
     diagnose = lambda: closed(diagnose_wired=True)
     options = ["--closed-loss", "--diagnose-wired"]
@@ -400,9 +403,30 @@ def exercise_completed_loss(root):
 
         # Count distinct failed rounds, even if multiple probes fail together.
         overlap = mixed.copy()
-        last["results"]["p"] = False
+        last["results"]["s8"] = False
         overlap[-3] = json.dumps(last) + "\n"
-        timeline(overlap, "soak", closed_loss=True, mesh_losses={}, wired_losses={})
+        simultaneous = commands.copy()
+        mark_mesh_losses(overlap, simultaneous, [(5759, "p")])
+        timeline_path.write_text("".join(overlap))
+        radio.write_text(prompt.join(simultaneous))
+        lan.write_text(prefix + lost_first(small, 8) + lost_first(large, 1232))
+        # Two wired misses need two missing replies, not one per failed
+        # round. The simultaneous mesh loss does not affect forwarding.
+        reject(diagnose)
+        gateway.write_text(saved[gateway].replace(" replies=23040 denied=", " replies=23038 denied="))
+        multiple = diagnose()
+        assert multiple["diagnostic_only"] and not multiple["passed"]
+        obs = multiple["probes"]
+        assert obs["mesh_replies"] == 11518 and obs["wired_replies"] == 23038
+        assert obs["wired_8_replies"] == obs["wired_1232_replies"] == 11519
+        assert [(e["board"], e["payload"]) for e in obs["wired_losses"]] == [("s3", 8), ("waveshare", 1232)]
+        earlier, concurrent = obs["mesh_losses"]
+        assert earlier == probes["mesh_losses"][0] and concurrent["direction"] == "p"
+        for event in [concurrent, *obs["wired_losses"]]:
+            assert event["round"] == 5759 and event["sample_bounds"] == [575, 576]
+            assert event["interval_forwarding"]["mp10"]["replies"] == 38
+            assert event["interval_mesh"]["p4_to_mp10"]["cli_received"] == 9
+            assert event["interval_mesh"]["mp10_to_p4"]["cli_received"] == 10
         overlap[-1] = json.dumps(dict(final, probe_anomalies=3)) + "\n"
         reject(lambda: timeline(overlap, "soak", closed_loss=True, mesh_losses={}, wired_losses={}))
     finally:

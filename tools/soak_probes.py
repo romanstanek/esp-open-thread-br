@@ -130,7 +130,7 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
         read(stream, r"2 packets transmitted, 1 packets received, 50\.0% packet loss")
         stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/(?:nan|0\.000) ms")
         require(all(float(value) == replies[1] for value in stats))
-        return source, target, False, (None, replies[1]), arrivals[-1]
+        return source, target, True, (None, replies[1]), arrivals[-1]
     read(stream, r"2 packets transmitted, 2 packets received, 0\.0% packet loss")
     stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/([0-9]{{1,6}}\.\d{{3}}|nan) ms")
     if stats[3] == "nan":
@@ -281,7 +281,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                     if pair[0] is None:
                         missing_wired.append(dict(round=index, board=board, payload=size, seq=0,
                                                   other_seq_ms=pair[1]))
-                timeouts += first + second
+                # Only a notice followed by both replies is an interim timeout.
+                timeouts += (first and s3[0] is not None) + (second and wave[0] is not None)
                 lost = mesh_losses.get(index, ())
                 c, previous[0], mp = mesh_echo(mesh, previous[0], lost="m" in lost)
                 d, previous[1], p4 = mesh_echo(mesh, previous[1], lost="p" in lost)

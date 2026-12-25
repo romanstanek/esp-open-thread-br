@@ -2801,7 +2801,7 @@ tap to determine the actual packet paths.
 
 For a confirmed timeout, use the standalone diagnostic on closed
 intervals. The timeline and CLI transcript must agree on the missed
-probe. Wired pairs still require both replies. The tool checks the
+probe. By default, wired pairs require both replies. The tool checks the
 complete latency summaries against the mixed traffic replay.
 
 ```sh
@@ -2825,6 +2825,86 @@ The routing socket describes the Mac’s wired routes. A mesh-local
 probe between two routers does not use that route. These observations
 can identify coincident host route changes but cannot diagnose a
 radio loss or establish which gateway forwarded a specific packet.
+
+### Route and latency context for a missing first wired reply
+
+For a corroborated sequence-zero loss, add the wired diagnostic flag.
+The route replay checks the whole interval from the earliest possible
+command start through the second receipt. For Waveshare this starts at
+the last S3 receipt. The first send, lookup attribution and spacing
+remain unknown. Only complete pairs enter lookup and spacing totals.
+The second RTT appears in `wired_losses` and also in `slow_replies` if
+at least one second. Neither diagnostic can qualify a run.
+
+```sh
+python3 tools/soak_routes.py soak private/soak private/table.jsonl private/events.jsonl --progress --diagnose-loss --diagnose-wired
+python3 tools/soak_neighbors.py soak private/soak --rounds 5630
+```
+
+Through round 5629 of the 23 December physical run, the observers
+bracketed 5,417 stable mesh windows and left 213 uncovered. Both
+the mesh timeout in round 2762 and the wired loss in round 5259 had
+stable windows. The capture lacks independent interface-index
+verification. Of 11,259 complete wired pairs, 3,809 had a host lookup,
+7,024 a prefix lookup and 426 lacked coverage.
+
+The neighbor comparison uses the other reply in each affected pair
+and the maximum RTT in each of the two preceding and two following
+pairs on that board. Controls match capture, board, payload and poll
+phase within two hours of round completion. Each control needs five
+consecutive rounds with all wired RTTs below one second and both mesh
+replies in every round. The optional round limit selects a prefix
+after validation. Health warnings cover the full validated run.
+Truncation flags describe the recording span. The first two and last
+two rounds cannot center complete control windows.
+
+Across the first 1,160 rounds on 22 December and 5,630 on 23 December,
+12 late pairs and one loss each had 35–47 controls. Three events had
+truncated time horizons. Three of 13 companion RTTs and three of 52
+neighbor peaks exceeded their respective control 95th percentiles.
+These are descriptive comparisons with overlapping windows.
+
+For round 5259, 42 of 46 control second replies took at least as long
+as the observed 466.663 ms. The same-size peaks one minute either side
+were 473.832 and 472.939 ms. The small-payload peaks 30 seconds either
+side were 42.513 and 42.400 ms. All four fell below their control
+95th percentiles. This sampling could miss a brief stall between probes.
+
+### Alternating mesh delays after the P4 timeout
+
+In the same two physical prefixes, `mesh_runs` groups missing or
+at least 1,000 ms replies from the same initiator every second
+round, when the wired payload order repeats. A faster reply in that
+order ends a group. The two captures had seven affected probes and
+only one group longer than a single probe.
+
+| Round on 23 December | S3 wired payload (bytes) | MP10 initiated (ms) | P4 initiated (ms) |
+| ---: | ---: | ---: | ---: |
+| 2761 | 8 | 47 | 37 |
+| 2762 | 1232 | 36 | timeout |
+| 2763 | 8 | 37 | 34 |
+| 2764 | 1232 | 35 | 1008 |
+| 2765 | 8 | 33 | 35 |
+| 2766 | 1232 | 31 | 1005 |
+| 2767 | 8 | 34 | 36 |
+| 2768 | 1232 | 36 | 1009 |
+| 2769 | 8 | 39 | 36 |
+| 2770 | 1232 | 35 | 33 |
+
+The CLI recorded all three late replies as successful. The other
+isolated events were P4-initiated probes at 1,010 ms and
+1,016 ms in rounds 338 and 2651 of the respective runs, and the MP10
+timeout at round 981 on 22 December.
+
+`mesh_events` compares the smaller RTT and signed difference
+(MP10-initiated minus P4-initiated) in the two rounds on either side
+of a timeout with the corresponding control slots. In round 2761
+the smaller RTT of 37 ms exceeded all 47 control minima. One control
+difference reached at least 10 ms. Neither RTT measures one-way
+delay. Payload order and the one-minute cadence coincide here, so
+this observation cannot separate a traffic effect from a periodic
+delay. A future controlled replay should shift payload order while
+keeping probe cadence and initiator order fixed.
 
 ### Match mixed traffic to an independent Ethernet tap
 

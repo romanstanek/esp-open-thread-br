@@ -338,12 +338,16 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 46 hours 55 minutes, 564 health samples covered
-22,519 of 22,520 wired replies and 11,259 of 11,260 mesh replies.
+zero-loss check. After 47 hours, 565 health samples covered
+22,559 of 22,560 wired replies and 11,279 of 11,280 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
 IPv6 receive error. The second full-size reply took 466.663 ms.
+[Passive route and timing replay](docs/health.md#route-and-latency-context-for-a-missing-first-wired-reply)
+found no observed Mac route change around either loss. All four
+neighboring Waveshare latency peaks fell below their matched 95th
+percentiles. The first send time and the actual packet path remain unknown.
 
 In [1,200 timed Nexus trials](docs/health.md#fragment-loss-controls-for-wired-echoes),
 delaying or discarding a request fragment after link acknowledgment
@@ -399,6 +403,10 @@ removal. A full rerun passed with the original assertion unchanged.
 In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
+[Three late P4-initiated replies](docs/health.md#alternating-mesh-delays-after-the-p4-timeout)
+followed at one-minute intervals in rounds 2764, 2766 and 2768.
+They took 1,008, 1,005 and 1,009 ms. The intervening P4 probes took
+34–36 ms. The pattern coincides with alternating wired payload order.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.

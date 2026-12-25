@@ -168,7 +168,7 @@ def diagnostic_pairs(directory, root, mode, btmf, *, mesh_rtts=None, allow_wired
 
 
 def mesh_window(samples, rows, start, end):
-    """Bound both CLI probes together, from last wired receipt to round completion."""
+    """Check route stability across an interval without attributing a send."""
     require(start < end, "invalid mesh window")
     status, gateway = table_window(samples, rows, start, end)
     if not gateway:
@@ -183,10 +183,12 @@ def mesh_window(samples, rows, start, end):
     return status
 
 
-def analyze(directory, root, mode, table, events, *, progress=False, btmf=False, diagnose_loss=False):
+def analyze(directory, root, mode, table, events, *, progress=False, btmf=False, diagnose_loss=False,
+            diagnose_wired=False):
+    require(not diagnose_wired or diagnose_loss, "wired diagnostics require loss diagnostics")
     if diagnose_loss:
         require(progress, "loss diagnostics require progress")
-        result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
+        result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf, allow_wired_loss=diagnose_wired)
     else:
         result, _, _, pairs = validated_run(directory, root, mode, progress, btmf)
     with table.open() as stream:
@@ -200,12 +202,25 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
     for event in result["probes"].get("mesh_losses", []):
         losses[event["round"]].append({"p": "p4_to_mp10", "m": "mp10_to_p4"}[event["direction"]])
     windows, contexts = Counter(), []
+    incomplete = []
     groups, spacing, slow = defaultdict(list), defaultdict(list), []
     for pair in pairs:
         require(pair.peer in prefix, "peer outside observed prefix")
-        first, second = pair.sent
-        kind = classify(samples, rows, pair.peer, pair.earliest.timestamp(), first.timestamp(),
-                        max(pair.received.values()).timestamp())
+        start = pair.earliest.timestamp()
+        end = max(pair.received.values()).timestamp()
+        if pair.sent:
+            first, second = pair.sent
+            kind = classify(samples, rows, pair.peer, start, first.timestamp(), end)
+            groups[pair.board, pair.size, kind].extend(pair.rtts)
+            gap = round((second-first).total_seconds()*1000, 3)
+            spacing[max(pair.rtts) >= 1000].append(gap)
+        else:
+            require(diagnose_wired and pair.rtts[0] is None and set(pair.received) == {1},
+                    "unexpected incomplete pair")
+            # A GET inside this interval cannot identify the missing probe's send.
+            kind, gap = "unknown_send", None
+            incomplete.append(dict(round=pair.index, board=pair.board, payload=pair.size,
+                                   second_rtt_ms=pair.rtts[1], window=mesh_window(samples, rows, start, end)))
         if diagnose_loss:
             if pair.board == "s3":
                 lookups = {}
@@ -217,11 +232,8 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
                 for direction in losses.get(pair.index, ()):
                     contexts.append(dict(round=pair.index, direction=direction, wired_lookups=lookups,
                                          mesh_window=window))
-        groups[pair.board, pair.size, kind].extend(pair.rtts)
-        gap = round((second-first).total_seconds()*1000, 3)
-        spacing[max(pair.rtts) >= 1000].append(gap)
         for seq, ms in enumerate(pair.rtts):
-            if ms >= 1000:
+            if ms is not None and ms >= 1000:
                 slow.append(dict(round=pair.index, board=pair.board, payload=pair.size, seq=seq, rtt_ms=ms,
                                  timeout_notice=pair.notice, lookup=kind, send_spacing_ms=gap))
     counts = Counter()
@@ -249,6 +261,11 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False,
         require(sum(windows.values()) == len(rounds) and len(contexts) == sum(map(len, losses.values())),
                 "mesh context mismatch")
         output.update(mesh_windows=windows, mesh_losses=contexts)
+    if diagnose_wired:
+        require(sum(counts.values()) + len(incomplete) == 2 * len(rounds)
+                and 2 * sum(counts.values()) + len(incomplete) == result["probes"]["wired_replies"],
+                "wired context mismatch")
+        output.update(passed=False, wired_losses=incomplete, health_issues=result["health_issues"])
     return output
 
 
@@ -260,12 +277,15 @@ if __name__ == "__main__":
     parser.add_argument("--progress", action="store_true")
     parser.add_argument("--diagnose-loss", action="store_true",
                         help="include corroborated mesh timeouts and route windows in progress mode")
+    parser.add_argument("--diagnose-wired", action="store_true",
+                        help="include corroborated first-ping losses with --progress --diagnose-loss")
     parser.add_argument("--btmf", action="store_true")
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
     try:
         data = analyze(args.directory, args.build_root, args.mode, args.table, args.events,
-                       progress=args.progress, btmf=args.btmf, diagnose_loss=args.diagnose_loss)
+                       progress=args.progress, btmf=args.btmf, diagnose_loss=args.diagnose_loss,
+                       diagnose_wired=args.diagnose_wired)
     except (ValueError, KeyError, OSError, OverflowError, TypeError, RecursionError):
         parser.error("check the run and both passive observer logs")
     print(json.dumps(data, indent=2))
