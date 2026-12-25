@@ -1,0 +1,132 @@
+name: Nightly Nexus simulations
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  nexus-trel:
+    name: Nexus failover and discovery (TREL + radio)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: 9675f1c40ed1233502d2764767edf4537dec13e0
+          path: build-sdk
+          sparse-checkout: |
+            components/app_update
+            components/bootloader_support
+            components/openthread/src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-lwip
+          ref: 1fca0d20768f2339815dbf90dc07532fd630fe17
+          path: build-sdk/components/lwip/lwip
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/openthread
+          ref: 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          submodules: recursive
+          path: build-sdk/components/openthread/openthread
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: command -v ninja || brew install ninja
+      - name: Nexus failover and discovery
+        run: tools/test-return-path.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk
+
+  nexus-radio-only:
+    name: Nexus failover and discovery (radio-only)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: 9675f1c40ed1233502d2764767edf4537dec13e0
+          path: build-sdk
+          sparse-checkout: |
+            components/app_update
+            components/bootloader_support
+            components/openthread/src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-lwip
+          ref: 1fca0d20768f2339815dbf90dc07532fd630fe17
+          path: build-sdk/components/lwip/lwip
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/openthread
+          ref: 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          submodules: recursive
+          path: build-sdk/components/openthread/openthread
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: command -v ninja || brew install ninja
+      - name: Nexus failover and discovery without TREL
+        run: tools/test-return-path.sh --radio-only
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk
+
+  srp-and-matter-nexus:
+    name: SRP retry controls and Matter Nexus group delivery
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: 9675f1c40ed1233502d2764767edf4537dec13e0
+          path: build-sdk
+          sparse-checkout: |
+            components/app_update
+            components/bootloader_support
+            components/openthread/src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-lwip
+          ref: 1fca0d20768f2339815dbf90dc07532fd630fe17
+          path: build-sdk/components/lwip/lwip
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/openthread
+          ref: 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          submodules: recursive
+          path: build-sdk/components/openthread/openthread
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: command -v ninja || brew install ninja
+      - name: SRP client timeout switching and reply loss controls
+        run: tools/test-srp-retry.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Encrypted group delivery through Nexus during primary loss and restoration
+        run: tools/test-matter-nexus.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk

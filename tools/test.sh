@@ -3,15 +3,23 @@
 # long test can otherwise leave Bash reading from the middle of a command.
 {
 set -euo pipefail
+mode=all
+if [[ $# == 1 && ( $1 == --core || $1 == --ot-fast ) ]]; then
+    mode=$1
+elif [[ $# != 0 ]]; then
+    echo "Usage: tools/test.sh [--core|--ot-fast]" >&2
+    exit 2
+fi
 IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
 export IDF_PATH
 cd "$(dirname "$0")/.."
 mkdir -p build-host
-python3 tests/locked_idf.py
 ot="$IDF_PATH/components/openthread/openthread"
+sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+if [[ $mode == all || $mode == --core ]]; then
+python3 tests/locked_idf.py
 cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/policy.c -o build-host/test-policy
 build-host/test-policy
-sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 cc -std=c11 "${sanitize[@]}" -Wall -Wextra -Werror tests/echo_queue_ring.c -o build-host/echo-queue-ring
 python3 tests/echo_queue.py --ring build-host/echo-queue-ring
 cc -std=c11 "${sanitize[@]}" -Wall -Wextra -Werror tests/frag_timeout_ring.c -o build-host/frag-timeout-ring
@@ -251,13 +259,17 @@ build-host/test-btmf-worker > build-host/btmf-worker.log
 grep -F 'PASS  manual BTMF' build-host/btmf-worker.log
 grep -F 'PASS  automatic BTMF' build-host/btmf-worker.log
 grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
+fi
+if [[ $mode == all || $mode == --ot-fast ]]; then
 tools/test-routing.sh
 python3 -B tests/nexus_fragments_test.py
 python3 tests/withdraw_payload_test.py
 python3 tests/withdraw_tx_events_test.py
 python3 tests/withdraw_wait_test.py
 python3 tests/withdraw_four_test.py
-tools/test-return-path.sh
+if [[ $mode == all ]]; then
+    tools/test-return-path.sh
+fi
 python3 tests/srp_trace.py
 python3 tests/split_thread.py
 python3 tests/split_publishers.py
@@ -296,6 +308,7 @@ python3 tests/group_trial.py
 bash tests/group.sh
 bash tests/group_tx.sh
 bash tools/test-mpl.sh
+fi
 # Exit inside the group so Bash never reads a newly appended tail.
 exit
 }

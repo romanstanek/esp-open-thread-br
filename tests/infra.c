@@ -3142,6 +3142,7 @@ static void silent_identity_tests(void)
     otInstance *ot = esp_openthread_get_instance();
     const enum identity_fault faults[] = { CHANGE_TLVS, CHANGE_XPAN, FAIL_DATASET_READ };
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i) {
+        bool transient = faults[i] == FAIL_DATASET_READ;
         for (unsigned late = 0; late < 2; ++late) {
             start_for_stop();
             unsigned epoch = lab_link_epoch(), generation = lab_generation();
@@ -3155,16 +3156,35 @@ static void silent_identity_tests(void)
             else inject_identity_fault(faults[i]);
             step(now + 1);
             assert(after_apply == IDENTITY_OK && !fail_dataset_read);
-            assert(!armed && !enabled && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+            assert(armed == transient && dataset_paused == transient);
+            assert(!enabled && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
             assert(!partition.qualified_router && weight == 65);
             assert(lab_generation() != generation && lab_link_epoch() == epoch);
 #ifdef LAB_SRP_MDNS
             assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
 #endif
-            // Restoring the original bytes must not resurrect the old request.
-            if (faults[i] != FAIL_DATASET_READ) inject_identity_fault(faults[i]);
-            step(now + 1);
-            assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+            if (!transient) {
+                // Restoring the original bytes must not resurrect the old request.
+                inject_identity_fault(faults[i]);
+                step(now + 1);
+                assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+            } else {
+                // A transient read failure stays paused while unreadable, then
+                // automatically requalifies for 3 s once the dataset reads back.
+                fail_dataset_read = true;
+                step(now + 1);
+                assert(armed && dataset_paused && !enabled && !current.up &&
+                       state == OT_BORDER_ROUTING_STATE_DISABLED);
+                step(now + 1);
+                assert(armed && !dataset_paused && enabled && !lab_auto_ready() &&
+                       state == OT_BORDER_ROUTING_STATE_DISABLED);
+                step(now + 2999);
+                assert(armed && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+                step(now + 1);
+                assert(armed && enabled && lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING &&
+                       partition.qualified_router && weight == 66);
+                (void)infra_stop();
+            }
         }
         // A manager send can be the first observation. Fence both a
         // previously queued RA and this send, without stopping the
@@ -3179,16 +3199,37 @@ static void silent_identity_tests(void)
         defer_transmit = false;
         inject_identity_fault(faults[i]);
         assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_FAILED);
-        assert(!armed && !enabled && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING);
-        if (faults[i] != FAIL_DATASET_READ) inject_identity_fault(faults[i]);
+        assert(armed == transient && dataset_paused == transient && !enabled && !lab_auto_ready() &&
+               state == OT_BORDER_ROUTING_STATE_RUNNING);
+        if (!transient) inject_identity_fault(faults[i]);
         transmit(delayed_tx);
         delayed_tx = NULL;
         assert(atomic_load(&sent) == outputs);
         emit_ra = true;
         step(now + 1);
         emit_ra = false;
-        assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+        assert(armed == transient && dataset_paused == transient && !enabled && !current.up &&
+               state == OT_BORDER_ROUTING_STATE_DISABLED);
         assert(atomic_load(&sent) == outputs + 1 && weight == 65);
+        if (transient) {
+            // Recovery after a send-hook pause must still requalify fresh.
+            step(now + 1);
+            assert(armed && !dataset_paused && enabled && !lab_auto_ready() &&
+                   state == OT_BORDER_ROUTING_STATE_DISABLED);
+            step(now + 3000);
+            assert(armed && enabled && lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING &&
+                   partition.qualified_router && weight == 66);
+            // A real dataset change observed while paused cancels permanently.
+            fail_dataset_read = true;
+            step(now + 1);
+            assert(armed && dataset_paused && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+            inject_identity_fault(CHANGE_TLVS);
+            step(now + 1);
+            assert(!armed && !dataset_paused && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+            inject_identity_fault(CHANGE_TLVS);
+            step(now + 1);
+            assert(!armed && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+        }
     }
 #ifdef LAB_SRP_MDNS
     start_for_stop();
@@ -3201,8 +3242,23 @@ static void silent_identity_tests(void)
     step(now + 100);
     assert(!mdns_active && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
 #endif
-    // A second read during fallthrough used to turn an unreadable
-    // promotion into an automatic resume after takeover was rejected.
+    // A transient dataset read failure on an OT_CHANGED_ACTIVE_DATASET callback
+    // pauses routing and recovers after fresh qualification once readable.
+    start_for_stop();
+    fail_dataset_read = true;
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, ot);
+    assert(!fail_dataset_read && armed && dataset_paused && !enabled && !lab_auto_ready() && weight == 65);
+    step(now + 1);
+    assert(armed && dataset_paused && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    step(now + 1);
+    assert(armed && !dataset_paused && enabled && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    step(now + 3000);
+    assert(armed && enabled && lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING && weight == 66);
+    (void)infra_stop();
+
+    // A second read during fallthrough must not turn an unreadable promotion
+    // into an immediate takeover; it pauses, stops the manager, and only
+    // recovers via fresh 3 s qualification once a subsequent read succeeds.
     start_for_stop();
     unsigned reads = dataset_reads;
     role = OT_DEVICE_ROLE_LEADER;
@@ -3210,12 +3266,17 @@ static void silent_identity_tests(void)
     fail_dataset_read = true;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, ot);
     assert(!fail_dataset_read && dataset_reads == reads + 1);
-    assert(!armed && !enabled && !lab_auto_ready() && weight == 65);
+    assert(armed && dataset_paused && !enabled && !lab_auto_ready() && weight == 65);
     step(now + 1);
-    assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(armed && dataset_paused && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    step(now + 1);
+    assert(armed && !dataset_paused && enabled && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    step(now + 3000);
+    assert(armed && enabled && lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING);
+    (void)infra_stop();
     role = OT_DEVICE_ROLE_ROUTER;
-    puts("PASS  promotion cannot retry a failed dataset read into a resume");
-    puts("PASS  automatic worker fences silent dataset and XPAN changes and read failures before and after apply");
+    puts("PASS  promotion pauses on a failed dataset read and requalifies once readable");
+    puts("PASS  automatic worker cancels silent dataset/XPAN changes and pauses-then-recovers on transient read failures");
 }
 
 static void session_race_tests(void)

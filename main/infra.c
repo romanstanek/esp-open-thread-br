@@ -465,9 +465,11 @@ static bool eligible(otInstance *ot)
            !strcmp(otThreadGetNetworkName(ot), LAB_NAME);
 }
 
-// Guarded by the OT lock. Distinguish a transient detach from an
-// explicit stop or dataset replacement, which require a new command.
+// Guarded by the OT lock. Distinguish a transient detach or dataset read
+// failure from an explicit stop or dataset replacement, which require a
+// new command.
 static bool armed;
+static bool dataset_paused;
 static struct lab_partition partition;
 static struct lab_route_repair repair;
 
@@ -498,32 +500,82 @@ bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *datas
            !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound));
 }
 
-static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *saved)
+enum dataset_check { DATASET_MATCH, DATASET_CHANGED, DATASET_UNREADABLE };
+
+static enum dataset_check check_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *saved)
 {
     otOperationalDatasetTlvs now;
-    return otDatasetGetActiveTlvs(ot, &now) == OT_ERROR_NONE && lab_same_dataset(saved, &now);
+    if (otDatasetGetActiveTlvs(ot, &now) != OT_ERROR_NONE) return DATASET_UNREADABLE;
+    return lab_same_dataset(saved, &now) ? DATASET_MATCH : DATASET_CHANGED;
 }
 
-// OT lock. A notification can arrive after a worker sample or manager
-// output. Latch a mismatch here even if the old dataset returns before
-// the callback. Do not stop OpenThread re-entrantly from its send hook.
-static bool verify_binding(otInstance *ot)
+static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *saved)
 {
-    if (!armed) return false;
-    if (!strcmp(otThreadGetNetworkName(ot), LAB_NAME) &&
-        !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-        same_active_dataset(ot, &active)) return true;
+    return check_active_dataset(ot, saved) == DATASET_MATCH;
+}
+
+static void cancel_auto_binding(const char *reason)
+{
     armed = false;
+    dataset_paused = false;
     lab_disable();
     lab_invalidate();
     memset(&active, 0, sizeof(active));
-    puts("Automatic routing cancelled: cannot verify the active Thread dataset");
+    puts(reason);
+}
+
+static void pause_auto_binding(void)
+{
+    bool first = !dataset_paused;
+    dataset_paused = true;
+    lab_disable();
+    lab_invalidate();
+    if (first) puts("Automatic routing paused: cannot read the active Thread dataset");
+}
+
+// OT lock. A notification can arrive after a worker sample or manager
+// output. Latch a verified mismatch permanently even if the old dataset
+// returns before the callback. Pause on a transient read failure so the
+// worker can stop the manager and requalify once the dataset reads back.
+// Do not stop OpenThread re-entrantly from its send hook.
+static bool verify_binding(otInstance *ot)
+{
+    if (!armed) return false;
+    if (strcmp(otThreadGetNetworkName(ot), LAB_NAME) ||
+        memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound))) {
+        cancel_auto_binding("Automatic routing cancelled: Thread network identity changed");
+        return false;
+    }
+    enum dataset_check result = check_active_dataset(ot, &active);
+    if (result == DATASET_MATCH) return true;
+    if (result == DATASET_CHANGED) {
+        cancel_auto_binding("Automatic routing cancelled: active Thread dataset changed");
+        return false;
+    }
+    pause_auto_binding();
     return false;
 }
 
 static bool binding_lost(otInstance *ot)
 {
-    if (!armed || verify_binding(ot)) return false;
+    if (!armed) return false;
+    if (dataset_paused) {
+        // Finish tearing down any still-running manager before checking
+        // whether the dataset is readable again, so recovery requalifies fresh.
+        if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
+            partition = (struct lab_partition){0};
+            stop_manager(ot);
+            return true;
+        }
+        if (!verify_binding(ot)) {
+            partition = (struct lab_partition){0};
+            return false;
+        }
+        dataset_paused = false;
+        if (eligible(ot)) lab_enable();
+        return false;
+    }
+    if (verify_binding(ot)) return false;
     partition = (struct lab_partition){0};
     stop_manager(ot);
     return true;
@@ -570,13 +622,20 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     if (!armed && !atomic_load(&published)) return;
     // Dataset reads access settings. Share one result across this locked
     // callback, including a combined dataset/partition/role notification.
-    bool dataset_matches = (flags & OT_CHANGED_ACTIVE_DATASET) && same_active_dataset(ot, &active);
-    if (dataset_matches)
-        flags &= ~OT_CHANGED_ACTIVE_DATASET;
+    enum dataset_check dataset_state = DATASET_UNREADABLE;
+    bool dataset_checked = false;
+    if (flags & OT_CHANGED_ACTIVE_DATASET) {
+        dataset_state = check_active_dataset(ot, &active);
+        dataset_checked = true;
+        if (dataset_state == DATASET_MATCH)
+            flags &= ~OT_CHANGED_ACTIVE_DATASET;
+    }
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
-    if (action == LAB_RESUME && !dataset_matches)
-        dataset_matches = same_active_dataset(ot, &active);
+    if (action == LAB_RESUME && !dataset_checked) {
+        dataset_state = check_active_dataset(ot, &active);
+        dataset_checked = true;
+    }
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
         // The new partition has already sampled its weight. Release our
         // preference before another election can run ahead of the worker.
@@ -592,11 +651,11 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         lab_srp_stop(ot);
 #endif
         int64_t now_ms = esp_timer_get_time() / 1000;
-        if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
+        if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER && !dataset_paused &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
             !atomic_load(&link_lost) && lab_auto_ready() && eligible(ot) &&
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-            dataset_matches &&
+            dataset_state == DATASET_MATCH &&
             lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
             lab_hold_transit();
             neighbor_ready(ot, true, 0);
@@ -609,18 +668,28 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         partition = (struct lab_partition){0};
         lab_invalidate();
     }
+    bool transient_pause = false;
     switch (action) {
     case LAB_KEEP:
         return;
     case LAB_RESUME:
-        if (eligible(ot) && !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-            dataset_matches) {
-            // A promotion can reuse the partition ID. Retire only the
-            // router qualification, leaving any active hold untouched.
-            if (role == OT_DEVICE_ROLE_LEADER && partition.qualified_router)
-                qualify_gateway(ot, false);
-            lab_enable();
-            return;
+        if (eligible(ot) && !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound))) {
+            if (dataset_state == DATASET_MATCH) {
+                // A promotion can reuse the partition ID. Retire only the
+                // router qualification, leaving any active hold untouched.
+                if (role == OT_DEVICE_ROLE_LEADER && partition.qualified_router)
+                    qualify_gateway(ot, false);
+                if (!dataset_paused ||
+                    otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_DISABLED) {
+                    dataset_paused = false;
+                    lab_enable();
+                }
+                return;
+            }
+            if (dataset_state == DATASET_UNREADABLE) {
+                transient_pause = true;
+                break;
+            }
         }
         // A changed identity cancels rather than resumes the previous request.
         /* fall through */
@@ -630,10 +699,20 @@ void infra_thread_changed(otChangedFlags flags, void *context)
             puts("Manual routing cancelled. Verify the lab dataset and leader role, then run lab publish again.");
             return;
         }
+        // A single unreadable dataset event pauses automatic routing instead
+        // of permanently disarming it, provided live identity and role remain valid.
+        if (armed && dataset_checked && dataset_state == DATASET_UNREADABLE &&
+            lab_transition(flags & ~OT_CHANGED_ACTIVE_DATASET, role, armed) != LAB_CANCEL &&
+            !strcmp(otThreadGetNetworkName(ot), LAB_NAME) &&
+            !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound))) {
+            transient_pause = true;
+            break;
+        }
         printf("Automatic routing cancelled: role=%s flags=0x%08x\n",
                otThreadDeviceRoleToString(role), (unsigned)flags);
         memset(&active, 0, sizeof(active));
         armed = false;
+        dataset_paused = false;
         break;
     case LAB_PAUSE:
         break;
@@ -647,8 +726,14 @@ void infra_thread_changed(otChangedFlags flags, void *context)
 #endif
     prefer_gateway(ot, false);
     partition = (struct lab_partition){0};
-    lab_disable();
-    lab_invalidate();
+    if (transient_pause) {
+        pause_auto_binding();
+        struct pending_nd wake = {0};
+        xQueueSendToFront(rx, &wake, 0);
+    } else {
+        lab_disable();
+        lab_invalidate();
+    }
 }
 
 // Called under the OT lock. Restart before the resolver discards the
@@ -862,7 +947,8 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         atomic_fetch_add(&apply_failures, 1);
     } else {
         // A dataset replacement can race apply while the OT lock is free.
-        if (binding_lost(ot)) *poll_ms = 0;
+        // Do not resume a dataset pause until the teardown apply completes.
+        if (!dataset_paused && binding_lost(ot)) *poll_ms = 0;
 #ifdef LAB_BTMF
         // The first advertisement can come from a leader or a router.
         // Publish only after apply() has completed and the OT lock is back.
@@ -971,6 +1057,7 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
         return OT_ERROR_INVALID_STATE;
     }
     armed = false;
+    dataset_paused = false;
     partition = (struct lab_partition){0};
     // A cancelled restore stops Ethernet. lwIP may assign another index
     // on the next start, even though the netif object is unchanged.
@@ -1025,6 +1112,7 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
         bound = identity;
         active = dataset;
         armed = true;
+        dataset_paused = false;
         atomic_store(&configured, true);
         lab_enable();
         puts("Automatic routing armed. Waiting for a stable Thread partition with a neighbor.");
@@ -1040,6 +1128,7 @@ bool infra_stop(void)
         return false;
     }
     armed = false;
+    dataset_paused = false;
     memset(&active, 0, sizeof(active));
     partition = (struct lab_partition){0};
     lab_stop_forwarding();
