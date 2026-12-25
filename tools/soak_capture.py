@@ -6,6 +6,31 @@ from subprocess import TimeoutExpired
 from echo_queue import decode
 from frag_timeouts import capable, decode as decode_frag
 from soak_queue import queue_capable
+from soak_report import MODES
+
+
+def terminal_poll_ns(mode, *, start_ns, first_complete_ns, previous_start_ns, now_ns, read_budget_ns):
+    """Earliest monotonic start for the sole final fleet poll. Recheck after waiting.
+
+    Budget the whole read through the timeline stamp. Use the previous poll's
+    start to bound the earliest device read. Replay still checks UTC and uptime.
+    """
+    second = 1_000_000_000
+    times = start_ns, first_complete_ns, previous_start_ns, now_ns, read_budget_ns
+    if not isinstance(mode, str) or mode not in MODES or any(type(v) is not int for v in times):
+        raise ValueError("expected a known stage and integer monotonic nanoseconds")
+    span, interval = MODES[mode]
+    terminal = start_ns + span * second
+    previous_slot = terminal - interval * second
+    if not (start_ns <= first_complete_ns < start_ns + 30 * second
+            and first_complete_ns < previous_start_ns < previous_slot + 30 * second
+            and now_ns >= max(previous_start_ns, previous_slot) and read_budget_ns > 0):
+        raise ValueError("invalid poll timing or read budget")
+    begin = max(now_ns, first_complete_ns + (span + 12) * second)
+    finish = begin + read_budget_ns
+    if finish >= terminal + 30 * second or finish > previous_start_ns + (interval + 30) * second:
+        raise ValueError("terminal poll would exceed slot or health interval")
+    return begin
 
 
 class _Sampler:

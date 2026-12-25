@@ -374,6 +374,15 @@ found no observed Mac route change around either loss. All four
 neighboring Waveshare latency peaks fell below their matched 95th
 percentiles. The first send time and the actual packet path remain unknown.
 
+On 25 December the [paired endurance rehearsal](docs/health.md#isolate-the-campaign-tools)
+passed against all four retained `a261523` images using a separate
+source snapshot. The synthetic 48-hour and seven-day stages preserved
+boot IDs and mesh sequence continuity across a 44-second gap. The new
+[closing poll planner](docs/health.md#p4-duration-shortfall) allows
+for the opening read's latency. Replay of the physical logs with a
+stricter second-probe timing check still found both losses. No new
+physical endurance stage has run.
+
 In [1,200 timed Nexus trials](docs/health.md#fragment-loss-controls-for-wired-echoes),
 delaying or discarding a request fragment after link acknowledgment
 reproduced the receive error without a sender error. Exhausting radio

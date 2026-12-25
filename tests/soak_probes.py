@@ -207,6 +207,17 @@ with tempfile.TemporaryDirectory() as tmp:
             except ValueError:
                 continue
             raise AssertionError("timeout notice extended the ping6 process window")
+    # With no notice, inferred send spacing can be just under one second
+    # due to output skew. The second RTT still has a strict 16 s budget.
+    skewed_pair = wired(0, "fd22::1", 1232).replace("00.000000", "00.030000").replace(
+        "01.000000", "16.999000").replace("30.000/31.000/32.000/1.000",
+                                         "30.000/8015.500/16001.000/7985.500").replace("time=32.", "time=16001.")
+    try:
+        wired_pair(StringIO(skewed_pair), 1232, set(), None, None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("send spacing skew extended the second RTT budget")
     reordered = recovered.replace(late + second, second + late.replace(".024000", ".064000"))
     reordered = reordered.replace("1024.000", "1064.000").replace("528.000", "548.000").replace("496.000", "516.000")
     (root / "wired.txt").write_text(reordered)
@@ -332,6 +343,15 @@ with tempfile.TemporaryDirectory() as tmp:
     # Include the first send interval in the 17 s ping6 process limit.
     overrun = gap.replace("33.037000", "49.005000").replace("32.000", "16000.000")
     reject(w=W.replace(pair, overrun), prefix_only=True, wired_losses=declared)
+    # The 5 ms notice skew cannot extend either timing budget.
+    reject(w=W.replace(pair, overrun.replace("16000.000", "15999.999")),
+           prefix_only=True, wired_losses=declared)
+    skewed = overrun.replace("49.005000", "49.001000")
+    for ms in ("16000.000", "16001.000"):
+        reject(w=W.replace(pair, skewed.replace("16000.000", ms)), prefix_only=True, wired_losses=declared)
+    (root / "wired.txt").write_text(W.replace(pair, skewed.replace("16000.000", "15999.999")))
+    edge = verify_probes(root, 2, prefix_only=True, wired_losses=declared)
+    assert edge["wired_losses"][0]["other_seq_ms"] == 15999.999
     print("PASS  declared wired loss requires exact diagnostic timeout, remaining echo and summary")
     reject(w=W[:-1], prefix_only=True)
     reject(m=M[:-1], prefix_only=True)

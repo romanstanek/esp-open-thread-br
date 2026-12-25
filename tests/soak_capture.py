@@ -10,7 +10,7 @@ from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import snapshots
-from soak_capture import FragmentSampler, QueueSampler
+from soak_capture import FragmentSampler, QueueSampler, terminal_poll_ns
 from soak_queue import queue_intervals
 
 
@@ -23,6 +23,41 @@ FRAG_COMMAND = b"\0fragtimeouts\0"
 FRAG_FORMAT = b"\0frag_timeouts total=%lu entries=%s\n\0"
 FRAG_IMAGE = FRAG_COMMAND + FRAG_FORMAT
 FRAG = "frag_timeouts total=1 entries=r00001234abcd0000ffff0070"
+
+
+class TerminalPoll(unittest.TestCase):
+    def test_completion_anchor_and_budget(self):
+        second = 1_000_000_000
+        for mode, span, interval in (("smoke", 60, 30), ("soak", 172800, 300), ("endurance", 604800, 300)):
+            start = 123456789
+            terminal = start + span * second
+            previous = terminal - interval * second
+            args = dict(start_ns=start, first_complete_ns=start + 4 * second, previous_start_ns=previous,
+                        now_ns=terminal, read_budget_ns=3 * second)
+            with self.subTest(mode=mode):
+                self.assertEqual(terminal_poll_ns(mode, **args), terminal + 16 * second)
+                # Variable wake latency consumes the remaining slot. The slot end is exclusive.
+                latest = terminal + 27 * second - 1
+                self.assertEqual(terminal_poll_ns(mode, **dict(args, now_ns=latest)), latest)
+                with self.assertRaises(ValueError):
+                    terminal_poll_ns(mode, **dict(args, now_ns=latest + 1))
+                # An early read within the preceding fleet poll can bind before the slot end.
+                # The maximum health gap itself is inclusive.
+                args.update(previous_start_ns=previous - 11 * second)
+                self.assertEqual(terminal_poll_ns(mode, **args), terminal + 16 * second)
+                with self.assertRaises(ValueError):
+                    terminal_poll_ns(mode, **dict(args, read_budget_ns=3 * second + 1))
+
+    def test_invalid_timing(self):
+        second = 1_000_000_000
+        args = dict(mode="smoke", start_ns=0, first_complete_ns=second, previous_start_ns=30 * second,
+                    now_ns=50 * second, read_budget_ns=second)
+        for change in (dict(mode="unknown"), dict(first_complete_ns=-1), dict(first_complete_ns=30 * second),
+                       dict(first_complete_ns=17 * second), dict(previous_start_ns=60 * second, now_ns=61 * second),
+                       dict(now_ns=29 * second), dict(previous_start_ns=second), dict(read_budget_ns=0),
+                       dict(read_budget_ns=True), dict(now_ns=float("nan"))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                terminal_poll_ns(**dict(args, **change))
 
 
 class Capture(unittest.TestCase):

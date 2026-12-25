@@ -11,7 +11,7 @@ from soak_fixtures import mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fleet_endurance import HOST_LINKS, build_directory
-from soak_report import expected_probe_results
+from soak_report import MODES, expected_probe_results
 from soak_shortfall import check
 
 
@@ -23,7 +23,10 @@ def stamp(seconds):
     return (START + timedelta(seconds=seconds)).isoformat()
 
 
-def fixture(directory, root):
+def fixture(directory, root, *, mode="soak", offset=0, initial=0, delay=0, probe_lag=10):
+    span, interval = MODES[mode]
+    assert interval == 300
+    periods = span // interval
     for i, (board, host) in enumerate(HOST_LINKS.items(), 1):
         build = root / build_directory(board)
         build.mkdir()
@@ -34,7 +37,7 @@ def fixture(directory, root):
         gateway = board in ("mp10", "p4")
         routes = "routes ready ethernet=fd11::/64 thread=fd22::/64\n" if gateway else ""
         with (directory / (board + ".log")).open("w") as log:
-            for i_sample in range(577):
+            for i_sample in range(initial, initial + periods + 1):
                 requests = 40 * i_sample if board == "p4" else 0
                 replies = 40 * i_sample if board == "mp10" else 0
                 status = f"""app_elf_sha256={digest}
@@ -49,22 +52,22 @@ lab enabled={int(gateway)} requests={requests} replies={replies} denied=0
     with (directory / "timeline.jsonl").open("w") as events, (directory / "mesh.txt").open("w") as radio, \
             (directory / "wired.txt").open("w") as lan:
         def emit(t, **fields):
-            print(json.dumps(dict(utc=stamp(t), **fields)), file=events)
+            print(json.dumps(dict(utc=stamp(offset + t), **fields)), file=events)
 
-        emit(0, mode="soak", span=SPAN, interval=300)
-        for n in range(5760):
+        emit(0, mode=mode, span=span, interval=interval)
+        for n in range(span // 30):
             if not n % 10:
                 emit(30*n + 4, sample=n // 10)
-            emit(30*n + 10, probes=n, results=expected_probe_results(n))
+            emit(30*n + probe_lag, probes=n, results=expected_probe_results(n))
             for j, size in enumerate((8, 1232) if n % 2 else (1232, 8)):
                 text = wired(0, f"fd22::{j+1}", size)
                 for seq in range(2):
-                    local = START + timedelta(hours=-8, seconds=30*n + 5 + 2*j + seq, microseconds=n)
+                    local = START + timedelta(hours=-8, seconds=offset + 30*n + 5 + 2*j + seq, microseconds=n)
                     text = text.replace(f"12:00:0{seq}.000000", local.strftime("%H:%M:%S.%f"))
                 lan.write(text)
-                radio.write(mesh(f"fd33::{j+1}", n))
-        emit(SPAN + 4, sample=576)
-        emit(SPAN + 8, completed=True, probe_anomalies=0)
+                radio.write(mesh(f"fd33::{j+1}", initial * 10 + n))
+        emit(span + delay + 4, sample=periods)
+        emit(span + delay + 8, completed=True, probe_anomalies=0)
 
 
 def shorten(text, seconds):

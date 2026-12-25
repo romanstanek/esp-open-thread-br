@@ -84,7 +84,8 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
         require(IPv6Address(sender) == target and 1 <= int(hlim) <= 255)
         received = check_stamp(stamp, completed)
         require(earliest is None or received >= earliest)
-        require(float(ms) < 17000)
+        # Seq 1 starts one second into the 17 s process budget.
+        require(float(ms) < 17000 - 1000 * seq)
         if earliest is not None:
             # A late reply must not conceal a send in an earlier command.
             require((received - earliest).total_seconds() * 1000 + 5 >= float(ms))

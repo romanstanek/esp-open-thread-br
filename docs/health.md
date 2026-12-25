@@ -381,7 +381,7 @@ all 11,960 mesh commands in the first 1,160 and 4,820 rounds of the
 establish what happened to the missing replies.
 
 Run `python3 -B tests/timed_fleet.py --local-builds` to check the four
-incremental BTMF images and replay a synthetic 48-hour trace. This
+incremental BTMF images and replay synthetic 48-hour and seven-day traces. This
 exercise does not qualify a clean build or a physical endurance run.
 
 #### Distinguishing a rejected host reply from a late one
@@ -785,12 +785,19 @@ Use a previously verified fleet and its independently retained digest.
 python3 tests/timed_fleet.py --fleet "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
 ```
 
-The fixture generates 577 polls per board and 5,760 rounds in temporary
+The standalone fixture generates 577 polls per board and 5,760 rounds in temporary
 files. It crosses the 32-bit millisecond wrap, removes all timestamps
 from one gateway, and independently alters a retained timestamp.
 A separate case injects a CLI timeout with a late reply. The test
 requires normal acceptance to fail before measuring the delay.
-This simulates 48 hours of evidence and gives no physical soak credit.
+
+The paired fixture carries boot IDs, forwarding counters, mesh sequences
+and echo histories across a 44-second gap into 2,017 polls per board
+and 20,160 additional rounds. It uses the same four ELF identities in
+both stages. Boot-aware replay checks both stages and the handoff.
+On 25 December retained candidate `a261523` passed this simulation with
+51,840 mesh and 103,680 wired replies across the pair. These generated
+captures give no physical soak credit.
 
 #### Estimate extra delay after request reception
 
@@ -2115,6 +2122,32 @@ and last polls have equal latency. All original slot, interval, probe
 and health gates still apply. Do not substitute a later reading for
 the terminal sample. Start the week only after a full passing soak.
 
+For a new collector, use [terminal_poll_ns](../tools/soak_capture.py)
+to reserve time for the sole closing read. Record monotonic nanoseconds
+at stage start, at completion of the first fleet sample and just before
+the penultimate fleet read. Pass those as `start_ns`, `first_complete_ns`
+and `previous_start_ns`. Supply `now_ns` and a positive `read_budget_ns`
+covering all four consoles through the timeline stamp. Wait until the
+returned monotonic time and recheck with a fresh clock before reading.
+If the budget no longer fits, record a failed schedule. The helper
+performs no I/O and leaves the existing collector unchanged.
+
+The earliest start is the first completion plus the stage duration
+and 12 seconds. With four-second reads this starts 16 seconds into
+the last slot and finishes at 20 seconds. The budget must end before
+30 seconds and within one interval plus 30 seconds of the prior
+read's start. Replay still checks the actual UTC and device clocks.
+
+An offline timing experiment used the 576 ordinary sample lags from
+23–25 December as proxies for opening and closing read durations.
+They ranged from 4.164703 to 4.459651 seconds. For each stage length,
+all 331,776 ordered combinations fit the slot and interval with the
+penultimate poll starting on schedule. At a hypothetical −10-second
+device offset, the modeled margin was 6.165–6.460 seconds. Starting
+12 seconds from the nominal slot instead gave 1.705–2.295 seconds.
+Both schedules fit this sample. The lags include wake latency and
+cannot bound future reads or clock drift.
+
 ### Progress and paired replay
 
 The progress option reviews only closed health intervals. Wait until
@@ -2455,6 +2488,35 @@ gone. Independent clock-only replay also rejected the two losses.
 Neither retry nor seven-day collection started. Keep campaign tools
 in a fixed checkout throughout future collections and run new
 diagnostics separately on the saved data.
+
+#### Isolate the campaign tools
+
+Before a new run, export the reviewed revision once. Keep the retained
+builds in their original location. Run this offline rehearsal with
+the pinned SDK active and absolute paths for the build and evidence.
+
+```sh
+set -eu
+umask 077
+revision=$(git rev-parse HEAD)
+mkdir -p build-host
+frozen=$(mktemp -d "$PWD/build-host/soak.XXXXXX")
+printf '%s\n' "$revision" > "$frozen/revision"
+git archive -o "$frozen/source.tar" "$revision" tools tests
+tar -xf "$frozen/source.tar" -C "$frozen"
+(cd "$BUILD_ROOT" && python3 -EB tools/qualify_fleet.py --check)
+python3 -EB "$frozen/tests/timed_fleet.py" --fleet "$BUILD_ROOT" \
+    --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
+
+Point the owner's imports, subprocesses and input checks at this same
+frozen tools directory for the entire campaign. Keep the owner scripts
+fixed too. An owner that derives `tools` from its own path still needs
+the correct layout. Setting `PYTHONPATH` alone does not change an
+explicit path. For the independent observer, use
+`"$frozen/tools/watch_soak.py"` with
+`--build-root "$BUILD_ROOT" --btmf --require-boot-ids` for the
+BTMF candidate. Do not change the source of an in-progress campaign.
 
 #### Completed mesh loss diagnosis
 
