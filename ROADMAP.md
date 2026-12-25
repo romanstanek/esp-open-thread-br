@@ -401,6 +401,13 @@ browser retained the service. The [follow replay](docs/follow-trial.md)
 can now require uninterrupted replacement record lifetimes through
 the final console response. Physical discovery remains open.
 
+In two [physical host baselines](FAILOVER-PLAN.md#two-peer-host-baseline-before-a-handoff)
+the two S3 peers returned all 96 probes. With overlapping full-size
+traffic, the median increase over matched sequential probes was
+150 ms in the first run and 121 ms with staggered launches. Mac route
+checks selected MP10 throughout. A handoff and verification of the
+P4 path still require separate evidence.
+
 The [23–25 December physical soak](docs/health.md#physical-soak-closure-on-25-december)
 finished with 577 polls and all 5,760 rounds. It failed qualification.
 The baseline boards delivered 23,039 of 23,040 wired replies and

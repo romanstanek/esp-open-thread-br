@@ -1336,6 +1336,13 @@ For an established router promoted directly to leader, verify that:
 - With no neighbors after the grace period, the manager withdraws. A
   second partition change, detach, link loss or changed identity must
   not extend the grace period.
+  The host regression changes partition again 500 ms into a five-second
+  hold. The worker cancels the batch and qualifies the restored neighbor
+  for three seconds. Neither the new qualification nor the original
+  deadline releases held packets or triggers a stale retry.
+  A separate forwarding test disconnects and reinstalls the same
+  prefixes during the first queued output. The next queued request is
+  cancelled and fresh traffic crosses the new session.
 - During the first five seconds, restart pending OpenThread address
   queries only after a neighbor returns. Allow at most two attempts,
   spaced by at least 750 ms. Verify the entire pending set belongs to
@@ -2082,6 +2089,63 @@ full-size replies under one second on both host and tap. A synthetic
 999 ms host record paired with 999,999,999 ns on the tap passed. The
 same host record paired with 1,000,000,000 ns failed. This deadline
 also applies to the collector before it records successful restoration.
+
+#### Two-peer host baseline before a handoff
+
+On 25 December the four USB identities matched the inventory. Without
+opening a console, the Mac used the same two S3 destinations as the
+completed baseline soak. Route lookups before and after each group
+selected MP10 on `en0`. The Mac received 48 of 48 replies in the complete
+run. A preliminary three-probe stream was excluded because the collection
+wrapper had requested full-size preflight validation for an 8-byte payload.
+No gateway was stopped and no route settings changed.
+
+| ICMP payload | Sequential median / max (ms) | Concurrent median / max (ms) | Median matched increase (ms) |
+| --- | ---: | ---: | ---: |
+| 8 bytes | 41.652 / 43.293 | 46.777 / 57.662 | 5.109 |
+| 1232 bytes | 475.101 / 493.505 | 632.359 / 747.795 | 150.184 |
+
+Match concurrent RTT minus sequential RTT by peer, sequence, payload
+and run half. Nine of 12 differences were positive at each size. The
+shortest inferred overlap was 36.968 ms for small probes and 469.120 ms
+for full-size probes. The apparent later send had the higher RTT in all
+12 concurrent pairs, but the inferred send times differed by only
+0.005–6.114 ms. Timestamp uncertainty could reverse the ordering.
+These observations cannot locate the delay or identify either
+forwarding path. Keep the per-packet deadlines and measure both
+launch orders during the next staged handoff.
+
+A second 48-probe run inserted a 16 ms delay between launching the
+small trains and 50 ms between the full-size trains. Both S3 boards
+again answered every request. All route checks still selected MP10.
+The estimated send gaps were 22.731–26.995 ms and 67.051–68.072 ms
+respectively, with no inferred order reversals. The later full-size
+request took longer in six of six pairs (median difference 179.289 ms).
+The later small request took longer in five of six (2.225 ms). Against
+the sequential controls from this run, the median matched differences
+were +120.533 ms for full-size packets and +0.601 ms for small packets.
+The longest reply took 681.945 ms. These two short runs do not establish
+an optimal interval or reproduce either earlier endurance loss.
+
+For replay, keep private `STEP-s3.txt` and `STEP-waveshare.txt` files for
+each step. Use `ping6 --apple-time -n -B en0 -s SIZE -c 3` with the
+verified lab peer. Check the expected active gateway and OMR before
+and after each group. Stop on a route mismatch. Run steps 0–3 in order
+with S3 first, then repeat in reverse as steps 4–7 with Waveshare first.
+
+| Steps | Size | Launch |
+| --- | ---: | --- |
+| 0, 7 | 8 | Sequential |
+| 1, 6 | 1232 | Sequential |
+| 2, 5 | 1232 | Together |
+| 3, 4 | 8 | Together |
+
+Run `python3 tools/paired_echo.py "$RUN"` on the complete set. Replay
+requires one source and two distinct peers on the same Thread /64.
+Each sequence in a concurrent pair must overlap using the host reply
+time minus RTT as the send estimate. The logs contain time of day only.
+Keep the run under two minutes and retain route and identity checks
+separately. The replay cannot authenticate board labels or dates.
 
 #### Verify steering and simultaneous peer paths on the tap
 

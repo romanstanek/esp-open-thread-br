@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_preflight import verify
+from paired_echo import review
 
 HOST, PEER = "fd01::1", "fd02::2"
 
@@ -33,6 +34,60 @@ LARGE = capture(1232, 0, [400, 450, 500])
 # The subsequent small trial may lose packets even when the preflight passed.
 SMALL = [40] * 12 + [None] + [40] * 11
 PING = capture(8, 3, SMALL)
+
+
+class PairedEcho(unittest.TestCase):
+    def setUp(self):
+        self.logs = {}
+        for step, size in enumerate((8, 1232, 1232, 8, 8, 1232, 1232, 8)):
+            order = ("s3", "waveshare") if step < 4 else ("waveshare", "s3")
+            for i, peer in enumerate(order):
+                paired = 2 <= step <= 5
+                start = 43170 + step * 8 + i * (0.005 if paired else 3)
+                base = 450 if size == 1232 else 40
+                text = capture(size, start, [base + (i * 10 if paired else 0)] * 3)
+                self.logs[step, peer] = text if peer == "s3" else text.replace(PEER, "fd02::3")
+
+    def replay(self):
+        return review(lambda step, peer: self.logs[step, peer])
+
+    def test_midnight_and_order(self):
+        result = self.replay()
+        self.assertTrue(result["diagnostic_only"])
+        for size, stats in result["payloads"].items():
+            self.assertEqual(stats["matched_increases"], 6)
+            self.assertEqual(stats["matched_median_change_us"], 5000)
+            self.assertEqual(stats["min_inferred_overlap_us"], 445000 if size == 1232 else 35000)
+            self.assertEqual(stats["inferred_later_slower"], 6)
+            self.assertEqual(stats["inferred_later_minus_earlier_us"], 10000)
+            self.assertEqual(stats["max_inferred_skew_us"], 5000)
+            self.assertEqual(stats["concurrent_median_us"], 455000 if size == 1232 else 45000)
+
+    def test_inferred_send_order_changes_inside_train(self):
+        # Preserve the reply times while moving the inferred second send earlier.
+        self.logs[3, "waveshare"] = (self.logs[3, "waveshare"].replace("icmp_seq=1 hlim=254 time=50.000",
+                                                                     "icmp_seq=1 hlim=254 time=60.000")
+                                      .replace("50.000/50.000/50.000/0.000", "50.000/53.333/60.000/4.714"))
+        result = self.replay()["payloads"][8]
+        self.assertEqual(result["inferred_order_reversals"], 1)
+        self.assertEqual(result["inferred_later_slower"], 5)
+
+    def test_invalid_streams(self):
+        original = self.logs[3, "s3"]
+        for text in (original.replace(HOST, "fd01::4"), original.replace(PEER, "fd02::3"),
+                     capture(8, 43194, [10, 20, 30, 40]), capture(8, 43194, [40, None, 40]),
+                     capture(8, 43193, [40]*3), capture(8, 43194.005, [40]*3),
+                     capture(8, 43194.015, [40]*3), self.logs[4, "s3"]):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.logs[3, "s3"] = text
+                self.replay()
+
+    def test_duplicate_or_off_prefix_endpoint(self):
+        originals = self.logs.copy()
+        for address in (PEER, "fd03::3"):
+            self.logs = {k: v.replace("fd02::3", address) for k, v in originals.items()}
+            with self.assertRaises(ValueError):
+                self.replay()
 
 
 class Preflight(unittest.TestCase):
