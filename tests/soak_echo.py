@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import MAC
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
-from soak_echo import (analyze, gap_candidate, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
+from soak_echo import (analyze, gap_candidate, host_evidence, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
                        retry_evidence, sequences, submission)
 
 
@@ -27,6 +27,43 @@ def sample(i, seqs):
 
 
 class Echo(unittest.TestCase):
+    def test_queue_cross_poll(self):
+        admission = (0, 0xfffffffd, "w")
+        accepted = (0, 7, "q")
+        args = dict(index=0, seq=0, request=[(65535, 12), (0, 0xfffffffc)],
+                    incoming="current", outgoing="not_observed", outcome="skipped",
+                    target="non_locator", max_gap=330, pattern="reply")
+
+        def check(windows, **kwargs):
+            return host_evidence(windows, **dict(args, **kwargs))
+
+        pair = [[admission, accepted], []]
+        observed = dict(stages="wq", submission_ms=10)
+        self.assertEqual(check(pair), (observed, "reply"))
+        self.assertEqual(check([[admission], [accepted]]), (observed, None))
+        self.assertEqual(check([[admission], [accepted]], outgoing="current"), (None, None))
+        timing = dict(request_offset_ms=30000, reply_offset_ms=30010)
+        self.assertEqual(check([[admission], [accepted]], outgoing="following"), (None, None))
+        self.assertEqual(check([[admission], [accepted]], outgoing="following", timing=timing), (observed, None))
+        self.assertEqual(check([[admission, (0, 28996, "q")], []], outgoing="current", timing=timing),
+                         (None, None))
+        self.assertEqual(check(None), (None, "reply"))
+        self.assertEqual(check([[], []], pattern="request"), (None, "request"))
+        self.assertEqual(check(pair, pattern="request"), (observed, None))
+        for stage in ("u", "a", "p", "f", "w", "e"):
+            event = [[(0, 1, stage)], []]
+            self.assertEqual(check(event), (dict(stages=stage, submission_ms=None), None))
+            self.assertEqual(check(event, outgoing="current"), (None, None))
+        for stage in ("d", "x"):
+            event = [[admission, (0, 1, stage)], []]
+            self.assertEqual(check(event), (dict(stages="w" + stage, submission_ms=None), None))
+        for windows in ([[]], [[], []], [None, []], [pair[0], None], [[accepted], []],
+                        [[accepted, admission], []], [pair[0], [admission]], [[admission, (0, 700000, "q")], []]):
+            self.assertEqual(check(windows), (None, None))
+        for key, value in (("outcome", "queued"), ("request", []), ("target", "locator"),
+                           ("incoming", "following"), ("request", [(0, 8)]), ("request", [(0, 8), (0, 9)])):
+            self.assertEqual(check(pair, **{key: value}), (None, None))
+
     def test_local_submission(self):
         def classify(entries, more=(), *, incoming="current", outgoing="not_observed",
                      boot=True, adjacent=True, position=1, initial=(), pending=False):
@@ -71,6 +108,27 @@ class Echo(unittest.TestCase):
             self.assertEqual(classify(edge, ["0001q"], incoming="not_observed", position=9), expected)
             self.assertEqual(classify(edge, ["0002q"], incoming="not_observed", position=9), "ambiguous")
 
+    def test_overwritten_submission_cannot_restore_retry_match(self):
+        boot = {"mp10": True, "p4": True}
+        counts = {"mp10": 1, "p4": 0}
+        loss = dict(interval_mac={k: dict(mac_direct_exp=v) for k, v in counts.items()})
+        # The local failure at sequence 4 bypassed the request callback.
+        # Only the number of attempts in the following interval changes.
+        history = [f"{i:04x}q" for i in range(27)]
+        history[4] = "0004f"
+        for added, expected in ((10, "submission_failed"), (17, "unknown")):
+            with self.subTest(added=added):
+                rows = [dict(t=i*300, code=1, echo32_attempts=n, echo32_outcomes=history[:n][-16:])
+                        for i, n in enumerate((0, 10, 10 + added))]
+                outcome = submission(rows, True, 4, 10, 4, "not_observed", "not_observed",
+                                     adjacent_success=True)
+                self.assertEqual(outcome, expected)
+                self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "request", outcome),
+                                 (counts, None))
+        # Legacy images never recorded outcomes. Preserve their MAC comparison.
+        self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "request", None),
+                         (counts, "request"))
+
     def test_mac_windows(self):
         old = dict(mac_direct_exp=1)
         extra = dict(mac_direct_exp=0, mac_unknown=3, mac_sec=2)
@@ -107,7 +165,7 @@ class Echo(unittest.TestCase):
 
         counts = {"mp10": 1, "p4": 0}
         self.assertEqual(check(), (counts, "request"))
-        failures = ("allocation_failed", "preparation_failed", "submission_failed", "ambiguous")
+        failures = ("allocation_failed", "preparation_failed", "submission_failed", "ambiguous", "unknown")
         for failure in ("skipped", *failures):
             self.assertEqual(retry_evidence(loss, boot, "mp10", "p4", "request", failure),
                              (counts, None))

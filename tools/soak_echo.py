@@ -11,6 +11,7 @@ from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import boot_identity
 from soak_probes import mesh_echo
+from soak_queue import queue_intervals
 from soak_report import MODES, report, require
 
 DIRECTIONS = {"m": ("mp10", "p4"), "p": ("p4", "mp10")}
@@ -180,7 +181,7 @@ def gap_candidate(loss, sender, receiver, incoming, outgoing):
     return None
 
 
-def retry_evidence(loss, boot, sender, receiver, gap, outcome="unknown"):
+def retry_evidence(loss, boot, sender, receiver, gap, outcome=None):
     """Compare interval-wide retry exhaustion with an isolated callback gap."""
     retries = {}
     for board in (sender, receiver):
@@ -190,7 +191,9 @@ def retry_evidence(loss, boot, sender, receiver, gap, outcome="unknown"):
     # even when OT skipped the receive callback on that error path.
     # With RLOC_ALOC_ONLY the host stack can still reply when OpenThread
     # skips automatic handling. The skip does establish request arrival.
-    if outcome in ("ambiguous", "allocation_failed", "preparation_failed", "submission_failed") or (
+    # None denotes legacy firmware. Unknown on a capable image can hide
+    # a local error when the following interval overwrites the ring.
+    if outcome in ("unknown", "ambiguous", "allocation_failed", "preparation_failed", "submission_failed") or (
             outcome == "skipped" and gap != "reply"):
         return retries, None
     if gap is not None:
@@ -281,6 +284,49 @@ def submission(rows, boot, i, per_sample, seq, incoming, outgoing, *, adjacent_s
     return SUBMISSION[status]
 
 
+def host_evidence(windows, index, seq, request, incoming, outgoing, outcome, target, max_gap, pattern,
+                  timing=None):
+    """Return a receiver-local queue observation and the remaining possible retry pattern."""
+    if windows is None:
+        return None, pattern
+    # With queue coverage, a gap in the sender's reply callback only
+    # supports a radio retry match after confirmed local submission.
+    if seq is None or index + 1 >= len(windows) or None in windows[index:index+2]:
+        return None, None
+    events = [(offset, tick, stage) for offset, window in enumerate(windows[index:index+2])
+              for number, tick, stage in window if number == seq]
+    if not events:
+        return None, pattern if pattern == "request" else None
+    # A matching sequence alone cannot identify the sender. Require the
+    # receiver's timed OT callback and an explicit skip of automatic echo.
+    ticks = [tick for number, tick in request if number == seq]
+    if (target != "non_locator" or outcome != "skipped" or len(ticks) != 1 or
+            incoming not in ("current", "following") or events[0][0] < int(incoming == "following")):
+        return None, None
+    stages = "".join(stage for _, _, stage in events)
+    if stages not in ("e", "w", "u", "a", "p", "f", "eq", "wq", "ed", "wd", "ex", "wx"):
+        return None, None
+    # Use only the receiver clock. Unsigned differences allow an alarm
+    # rollover, while bounding both events to the observed poll windows.
+    offsets = [(tick - ticks[0]) % 2**32 for _, tick, _ in events]
+    if offsets != sorted(offsets) or offsets[-1] > 2 * max_gap * 1000:
+        return None, None
+    submitted = stages.endswith("q")
+    if outgoing in ("current", "following"):
+        if not submitted or events[-1][0] > int(outgoing == "following"):
+            return None, None
+        # Offset origins differ by the preceding successful return trip.
+        # Allow its full CLI deadline plus the clock slack in relative_delay.
+        if timing is None or offsets[-1] > timing["reply_offset_ms"] - timing["request_offset_ms"] + 3300:
+            return None, None
+    elif outgoing != "not_observed":
+        return None, None
+    delay = offsets[1] - offsets[0] if submitted else None
+    # Direct-expiration counters belong to the first interval only.
+    retry = pattern if pattern == "reply" and submitted and events[-1][0] == 0 else None
+    return dict(stages=stages, submission_ms=delay), retry
+
+
 def analyze(directory, root, mode, *, btmf=False):
     paths = {name: directory / (name + ".log") for name in ("mp10", "p4")}
     logs = {name: path.read_bytes() for name, path in paths.items()}
@@ -292,7 +338,8 @@ def analyze(directory, root, mode, *, btmf=False):
     require(not result["health_issues"] and mesh.read_bytes().startswith(raw), "inconsistent capture")
     probes = result["probes"]
     rows, boot, available, timed = {}, {}, {}, {}
-    routers = {}
+    routers, queues = {}, {}
+    interval = MODES[mode][1]
     for name, path in paths.items():
         require(path.read_bytes() == logs[name], "sample changed during replay")
         lines = logs[name].decode().splitlines()
@@ -306,6 +353,9 @@ def analyze(directory, root, mode, *, btmf=False):
         require(all(("echo32_outcomes" in row) == outcomes for row in rows[name]),
                 "echo outcomes disagree with image")
         boot[name] = boot_identity(lines, name, result["samples"]) is not None
+        queues[name] = queue_intervals(lines, rows[name], image, interval + 30)
+        if queues[name] is not None:
+            require(boot[name] and btmf, "queue history requires a verified BTMF boot")
         # The fleet replay validates each router locator. Require a stable
         # peer ID and boot evidence before attributing a local event to it.
         ids = {int(line.split()[1].split("=")[1], 16) >> 10 for line in lines
@@ -324,7 +374,6 @@ def analyze(directory, root, mode, *, btmf=False):
     target_kinds = {}
     anchored = sequences(raw, probes["rounds"], missed, target_kinds=target_kinds)
     events = []
-    interval = MODES[mode][1]
     for loss in losses:
         i, key = loss["round"], loss["direction"]
         sender, receiver = DIRECTIONS[key]
@@ -358,19 +407,23 @@ def analyze(directory, root, mode, *, btmf=False):
             gap = None
         outcome = submission(rows[receiver], boot[receiver], i, count, seq, incoming, outgoing,
                              adjacent_success=(i - 1, key) not in missed and (i + 1, key) not in missed)
-        retries, pattern = retry_evidence(loss, boot, sender, receiver, gap, outcome)
+        retries, pattern = retry_evidence(loss, boot, sender, receiver, gap,
+                                          outcome if "echo32_outcomes" in rows[receiver][index] else None)
+        host, pattern = host_evidence(queues[receiver], index, seq, request, incoming, outgoing,
+                                      outcome, target_kinds[key], interval + 30, pattern, timing)
         # These are interval totals. No expirations does not rule out retries.
         no_expirations = None if None in retries.values() else not any(retries.values())
         changes = {board: peer_events(rows[board], index, routers[peer], interval + 30) if boot[board] else None
                    for board, peer in ((sender, receiver), (receiver, sender))}
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            peer_router_events=changes,
-                           reply_submission=outcome, target_iid=target_kinds[key],
+                           reply_submission=outcome, target_iid=target_kinds[key], host_queue=host,
                            callback_gap=gap, no_direct_expirations=no_expirations,
                            direct_expirations=retries, retry_pattern=pattern,
                            mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))
     return dict(diagnostic_only=True, rounds=probes["rounds"], history_available=available,
+                queue_available={board: records is not None for board, records in queues.items()},
                 boot_id_observed=boot, timing_available=timed, timeouts=events)
 
 

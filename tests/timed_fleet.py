@@ -23,6 +23,7 @@ from soak_report import report
 # Cross the alarm wrap in the second interval, independently on each board.
 START = (1 << 32) // 1000 - 430
 LOSS = 14
+QUEUE_MARKERS = (b"\0echoqueue\0", b"\0echo_queue total=%lu entries=%s\n\0")
 
 
 def histories(n, board, start, *, late=False, missing=None, reverse_request_lost=False):
@@ -108,6 +109,7 @@ def replay(root, builds, images):
     extended = {}
     routers = {}
     outcomes = {}
+    queues = {}
 
     def attempts(board, n, missing=None, reverse=False, status="q"):
         if not outcomes[board]:
@@ -135,6 +137,7 @@ def replay(root, builds, images):
         extended[board] = extended_mac(data)
         routers[board] = router_history(data)
         outcomes[board] = echo_outcome_layout(data)
+        queues[board] = all(marker in data for marker in QUEUE_MARKERS)
         path = root / (board + ".log")
         start = START + number
         lines = []
@@ -287,6 +290,67 @@ def replay(root, builds, images):
                     n += 1
             (root / (board + ".log")).write_text("\n".join(lines) + "\n")
 
+    if all(queues[board] for board in clean_logs):
+        def queued(stages, *, late=False, expired=False, lead=0, wrong_seq=False, status="s",
+                   delay_ms=1200):
+            rebuild(None if late else "reply", "mp10" if expired else None, status=status, late_reply=late)
+            for board in clean_logs:
+                path = root / (board + ".log")
+                start = START + list(PROFILES).index(board) + 1
+                offset = 9600 if board == "mp10" else 8200
+                # Keep FIFO order when injecting a submit beyond the next
+                # round. Let OT answer that intervening request directly.
+                direct = LOSS + 1 if board == "mp10" and delay_ms > 30000 else None
+                entries, lines = [], []
+                n = 0
+                for line in path.read_text().splitlines():
+                    if not line.startswith("ot_counters "):
+                        lines.append(line)
+                        continue
+                    # Both non-locator endpoints answer through the host stack.
+                    # Preserve the actual OT outcome in every retained loss slot.
+                    ids = range(max(0, n*10 - 16), n*10)
+                    log = "".join(f"{i:04x}" + (status if board == "mp10" and i == LOSS
+                                                else "q" if i == direct else "s")
+                                  for i in ids) or "-"
+                    lines.append(re.sub(r" echo32_outcomes=\S+", " echo32_outcomes=" + log, line))
+                    for i in range(max(0, (n-1)*10), n*10):
+                        if i == direct:
+                            continue
+                        target = board == "mp10" and i == LOSS
+                        tick = start*1000 + 30000*i + offset + (lead if target else 0)
+                        seq = 0xfffe if target and wrong_seq else i
+                        for j, stage in enumerate(stages if target else "eq"):
+                            stamp = (tick + j*(delay_ms if target and late else 3)) % (1 << 32)
+                            entries.append(f"{seq:04x}{stamp:08x}{stage}")
+                    lines.append(f"echo_queue total={len(entries)} entries={''.join(entries[-32:]) or '-'}")
+                    n += 1
+                assert n == 577
+                path.write_text("\n".join(lines) + "\n")
+            event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+            assert event["target_iid"] == "non_locator" and event["request"] == "current"
+            assert event["reply"] == ("current" if late else "not_observed")
+            assert event["direct_expirations"]["mp10"] == int(expired)
+            return event
+
+        event = queued("wq", late=True)
+        assert event["host_queue"] == dict(stages="wq", submission_ms=1200), event
+        assert event["reply_submission"] == "skipped" and event["timing"]["return_excess_ms"] == 1200
+        assert event["retry_pattern"] is None
+        event = queued("wq", late=True, delay_ms=45000)
+        assert event["timing"]["return_excess_ms"] == 1200 and event["host_queue"] is None, event
+        event = queued("f", expired=True)
+        assert event["host_queue"] == dict(stages="f", submission_ms=None), event
+        assert event["callback_gap"] == "reply" and event["retry_pattern"] is None
+        event = queued("eq", expired=True)
+        assert event["host_queue"] == dict(stages="eq", submission_ms=3), event
+        assert event["callback_gap"] == "reply" and event["retry_pattern"] == "reply"
+        # An unrelated expiration cannot rescue contradictory or ambiguous evidence.
+        for stages, options in (("eqeq", {}), ("eq", dict(wrong_seq=True)),
+                                ("eq", dict(lead=-1)), ("eq", dict(status="q"))):
+            event = queued(stages, expired=True, **options)
+            assert event["host_queue"] is None and event["retry_pattern"] is None, event
+
     for missing, transmitter in (("request", "p4"), ("reply", "mp10")):
         rebuild(missing, transmitter)
         event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
@@ -405,6 +469,7 @@ if __name__ == "__main__":
                 data = board.encode() + marker + b"req_seq\0reply_seq\0req_ms\0reply_ms\0"
                 data += b" mac_unknown=%lu mac_sec=%lu"
                 data += b" router_events=%lu router_log= echo32_attempts=%lu echo32_outcomes="
+                data += b"".join(QUEUE_MARKERS)
                 (folder / "open_br_ping.elf").write_bytes(data)
                 images[board] = sha256(data).hexdigest()
         replay(root, builds, images)

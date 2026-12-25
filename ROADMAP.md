@@ -42,7 +42,17 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
-Clean candidate `344a4d6` passed the host suite, all four Backbone
+Clean candidate `b42886d` passed the host suite, all four Backbone
+TMF builds, synthetic fleet replays and a separate artifact recheck.
+The report SHA-256 in `build-clean-fleet-b42886d` is
+`085ccddea5a674ccb67086e94463e6c85f222aff9e5b3885db40bf03c463c880`.
+The ELF SHA-256 prefixes are `50525c9682ea186d` (S3), `7f932266b17028e0`
+(Waveshare), `c41c35839d440e59` (MP10) and `be6310d9e5a36a0f` (P4).
+Cleanup removed 8,672 compiler intermediates totaling 4,453.1 MiB and
+left a 936 MiB checkout. The updated queue analyzer passed a separate
+synthetic 48-hour replay pinned to this report. No image was flashed.
+
+Earlier candidate `344a4d6` passed the host suite, all four Backbone
 TMF builds, synthetic replays and a separate artifact recheck. The
 report SHA-256 is
 `5b7711dfc9fc55c60cb6b04debf3b2dcd102881b6f9b230584f09abf3ea2fc37`.
@@ -239,10 +249,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 41 hours 15 minutes the four boards had 496 samples
-with no reported health issues. All 19,800 wired replies arrived through
-MP10, including three that took at least one second. Of 9,900 mesh
-probes, 9,899 returned. In round 2762 the P4 CLI
+zero-loss check. At 41 hours 40 minutes the four boards had 501 samples
+with no reported health issues. All 20,000 wired replies arrived through
+MP10, including three that took at least one second. Of 10,000 mesh
+probes, 9,999 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -286,6 +296,15 @@ suite passed. A new MP10 BBR build without BTMF passed verification
 and excluded the queue diagnostic. The older baseline MP10 build lacks
 the current Spinel diagnostics and fails current verification.
 No board was flashed. Existing health captures lack these events.
+
+The [offline queue replay](docs/health.md#correlating-queue-snapshots-with-a-mesh-timeout-offline)
+distinguished a 1,200 ms delayed submission from a full queue in a
+synthetic 48-hour run. An unrelated MAC expiration no longer suggested
+a radio retry after a local rejection. A 45-second submission delay
+initially matched a reply only 1.2 seconds late in the same poll.
+Checking the adjacent successful probes now rejects that match.
+Replaying the two physical captures left queue attribution unknown
+for both timeouts.
 On the next candidate, capture the reply board's queue history alongside
 its OpenThread request history and the sender's reply history.
 

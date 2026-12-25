@@ -540,6 +540,60 @@ host fault injection exercised all nine stages, including a failed
 drain notification. These tests do not establish physical timing or
 stack headroom on a board.
 
+#### Correlating queue snapshots with a mesh timeout offline
+
+Keep the original soak directory and console transcripts immutable.
+Use a separate private working copy of the complete run. The optional
+queue analysis needs a snapshot from **every** health poll on each
+instrumented gateway, including the opening poll. Two isolated readings
+can be decoded individually with `tools/echo_queue.py` but cannot supply
+this history. Standard soak logs remain usable without queue evidence.
+
+For a gateway with a complete, independently recorded series, use
+the poll order in the original transcript to place each raw
+`echo_queue total=...` line directly after the matching `ot_counters`
+line in the copy of `mp10.log` or `p4.log`. The reading must have been
+taken immediately after health and before the closing status on that
+same board. Include only the response line. Keep the other records
+unchanged. Never fill a missing poll by repeating a previous reading
+or assigning an untimed snapshot to the nearest timeout.
+
+```sh
+python3 -B tools/soak_echo.py soak private/soak-queue-copy --btmf \
+    --build-root "$RETAINED_FLEET"
+```
+
+Use the matching retained fleet directory containing the board builds.
+The replay checks the BTMF image markers and boot identity. Missing,
+duplicate or misplaced reports in a recorded series, decreasing totals,
+altered retained entries and inconsistent event clocks invalidate replay.
+Ticks can wrap. The upper bound allows two seconds for whole-second
+uptime and snapshot timing. More than 32 new entries, a saturated total
+or a sampling gap leave the affected interval unknown.
+
+Check `queue_available` per gateway first. For each timeout, `host_queue`
+uses the replying board's interval and the following one. A match needs
+an inferred sequence, a non-locator target, a timed request callback,
+OpenThread outcome `skipped` and an unambiguous stage history. For
+example, `stages="wq"` means the initial wake failed and OpenThread
+later accepted the reply. Only a successful submission supplies
+`submission_ms`. A null `host_queue` cannot establish where a packet
+was lost.
+
+When the sender observed a reply, attribution also requires bracketed
+callback timing. The last queue event must occur within
+`reply_offset_ms - request_offset_ms + 3300` milliseconds of the
+receiver's request callback. The allowance covers the neighboring
+successful ping and clock uncertainty. This is a consistency check
+across two local clocks. It cannot measure one-way transit time.
+With queue coverage, a reply-side `retry_pattern` requires a successful
+submission in the timeout interval itself. The interval's MAC counters
+remain aggregate evidence. When the firmware records OpenThread outcomes,
+incomplete outcome history also suppresses retry attribution. Older
+images without this feature retain the original counter comparison.
+This diagnostic cannot turn a failed probe
+into an endurance pass.
+
 #### Router neighbor history
 
 The FTD host registers one OpenThread neighbor table callback under
