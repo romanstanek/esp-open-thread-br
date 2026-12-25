@@ -3722,8 +3722,8 @@ physical Ethernet routing or a real power cut.
 ### Fragmented probes after survivor withdrawal
 
 [The payload comparison](tests/withdraw_payload.py) repeats immediate
-withdrawal at commit with no retry, one retry after 750 ms or one after
-900 ms. Run `tools/test-weight-recovery.sh` with and without
+withdrawal at commit with no retry or a single retry after 250, 500,
+750 or 900 ms. Run `tools/test-weight-recovery.sh` with and without
 `--board-timers` for seeds 1–100. To include the second block in one
 summary, use the built harnesses with
 
@@ -3765,6 +3765,45 @@ Five missing originals with board timers and six with default timers
 reached the peer in each full-size arm. Missing Ethernet replies alone
 cannot identify a failed request path. On hardware record both sizes,
 per-ID peer observations and late arrivals before choosing a retry delay.
+
+#### Earlier retries and duplicate delivery
+
+The expanded Nexus sweep repeated seeds 1–200 with five policies, two
+sizes and both timer profiles. Each policy has its own post-commit
+traffic history. Count a rescue only if the original missed the
+one-second deadline and the fresh ID met it. Count a duplicate at the
+peer when it saw both IDs. The final probe has only one second of
+observation, so later receipts beyond the stream are unknown.
+
+| Wait | Small rescues / misses | Full-size rescues / misses | Full-size retries | Both IDs at peer by deadline | Full-size deadlines missed after retry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 250 ms | 50/95 | 29/90 | 326 | 234 | 61 |
+| 500 ms | 81/95 | 59/89 | 89 | 0 | 30 |
+| 750 ms | 94/95 | 27/89 | 89 | 0 | 62 |
+| 900 ms | 95/95 | 24/88 | 88 | 0 | 64 |
+
+At 250 ms, 236 full-size originals still met their deadlines after
+a retry was sent. The peer received both IDs in 234 of those cases.
+The test uses distinct ICMP echo IDs. Duplicate application operations
+and Matter retransmission behavior are outside this experiment.
+
+An early retry can occur while the target is a child. Record the
+child locator until promotion and query router information only after
+that transition. In board-timer seed 3, probe 139 returned at 250.560 ms.
+The millisecond log appeared to show a response at the retry tick.
+The replay now checks microsecond peer and return events against the
+truncated clock. A response exactly at the scheduled retry suppresses
+it. A response one microsecond later does not.
+
+For an independent check, repeat the commands above with
+`100 --first-seed 201` in place of `200`. In seeds 201–300 the
+500 ms delay again left the fewest full-size deadlines missed.
+It recovered 22/40 within one second, compared with 7/40 at 900 ms.
+Neither produced duplicate peer deliveries. At 250 ms the peer saw
+both requests 126 times. For the small controls the 900 ms delay
+recovered 37/37 and the 500 ms delay recovered 31/37. On the bench,
+compare 500 and 900 ms with both packet sizes before changing any
+policy. These independent streams do not test mixed packet sizes.
 
 ### A second leader loss after withdrawal
 

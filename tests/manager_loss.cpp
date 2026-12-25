@@ -165,6 +165,13 @@ struct Echo
     const bool *readyA = nullptr;
     bool stoppedB = false;
     unsigned cut = 0;
+    uint64_t cutUs = 0;
+    void Timestamp(unsigned id, const char *event) const
+    {
+        if (cutUs)
+            printf("withdraw_time id=%u %s_us=%llu\n", id, event,
+                   static_cast<unsigned long long>(Core::Get().GetNowMicro64() - cutUs));
+    }
     static constexpr unsigned kRegular = 285, kExtension = 360, kFollowup = 180;
     static constexpr unsigned kCapacity = kRegular + kExtension + kFollowup + 1;
     bool blocked[kCapacity]{};
@@ -188,6 +195,7 @@ struct Echo
         VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &echo.dst) && !header->mCode && !bytes[6] && !bytes[7] &&
                      echo.Expected(id) && !echo.peerAt[id]);
         echo.peerAt[id] = Now();
+        echo.Timestamp(id, "peer");
     }
 
     static void ReceiveA(otMessage *msg, void *ctx) { Record(msg, ctx, 'A'); }
@@ -237,6 +245,7 @@ struct Echo
 #endif
             echo.via[id] = gateway;
             echo.arrived[id] = Now();
+            echo.Timestamp(id, "arrival");
             if (!echo.count++) echo.first = id;
         }
         otMessageFree(msg);
@@ -331,6 +340,7 @@ int main(int argc, char **argv)
                          !strcmp(transit, "leader-local-grace-135") || !strcmp(transit, "leader-local-grace-150") ||
                          !strcmp(transit, "leader-watch-0") || !strcmp(transit, "leader-local-0") ||
                          !strcmp(transit, "leader-plain") || !strcmp(transit, "leader-reattach") ||
+                         !strcmp(transit, "stop-retry-250") || !strcmp(transit, "stop-retry-500") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
             continue;
         }

@@ -97,9 +97,15 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     handoff.survivor = transit && !strcmp(transit, "survivor-250");
     if (handoff.survivor) handoff.delay = 250;
     if (transit && !strncmp(transit, "stop-", 5)) handoff.stop = transit;
-    if (handoff.stop && !second) printf("withdraw_payload bytes=%u\n", weight_wire_length() - 48);
+    if (handoff.stop && !second)
+    {
+        echo.cutUs = Core::Get().GetNowMicro64();
+        printf("withdraw_payload bytes=%u\n", weight_wire_length() - 48);
+        printf("withdraw_phase us=%u\n", unsigned(echo.cutUs % 1000));
+    }
     if (transit && !strcmp(transit, "stop-retry")) handoff.delay = 750;
-    if (transit && !strcmp(transit, "stop-retry-900")) handoff.delay = 900;
+    // Only the explicitly allowed withdrawal delays reach this point.
+    if (transit && !strncmp(transit, "stop-retry-", 11)) handoff.delay = atoi(transit + 11);
     handoff.checked = handoff.stop || handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
     const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();

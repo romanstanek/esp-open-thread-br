@@ -8,9 +8,10 @@ import re
 import subprocess
 
 from manager_return import END, SWITCH, parse, spread
-from manager_withdraw import DELAYS
+from manager_withdraw import DELAYS as LATE_DELAYS
 
 
+DELAYS = {"stop-retry-250": 250, "stop-retry-500": 500, **LATE_DELAYS}
 MODES = ("stop-now", *DELAYS)
 SIZES = (0, 1232)
 
@@ -34,7 +35,8 @@ def run_mode(build, seed, size, mode):
 def prefix(trace, cutoff):
     # A send observes callbacks already processed at the same tick.
     _, _, requests, replies, _ = trace[2]
-    return trace[0], trace[1]["commit"], [
+    blocked = [(rid, ms) for rid, ms in trace[1]["blocked"] if ms <= cutoff]
+    return trace[0], trace[1]["commit"], blocked, [
         (row, p.peer if p.peer <= cutoff else -1,
          (p.arrival, p.via) if 0 < p.arrival <= cutoff else None)
         for row, p in zip(requests[:cutoff//1000 + 1], replies)]
@@ -52,7 +54,32 @@ def check(log, size, mode, control=None):
 
     require(rows("withdraw_payload") == [f"withdraw_payload bytes={size}"])
     trace = parse(log, True, lines=lines)
-    _, stats, (_, _, requests, replies, _) = trace
+    _, stats, (promotion, _, requests, replies, mappings) = trace
+    # The legacy transit lines truncate the Nexus clock. An arrival
+    # at 250.560 ms did not precede a retry at 250.000 ms.
+    phases = rows("withdraw_phase")
+    require(len(phases) == 1 and re.fullmatch(r"withdraw_phase us=\d{1,3}", phases[0]))
+    phase = int(phases[0].split("=")[1])
+    stamps = {}
+    for line in rows("withdraw_time"):
+        match = re.fullmatch(r"withdraw_time id=(\d+) (peer|arrival)_us=(\d+)", line)
+        require(match)
+        key = int(match[1]), match[2]
+        require(key not in stamps)
+        stamps[key] = int(match[3])
+
+    def precise(rid, event, ms):
+        if ms == (-1 if event == "peer" else 0):
+            return ms
+        us = stamps.pop((rid, event), None)
+        require(us is not None and (us + phase)//1000 == ms and us <= END*1000000)
+        return us / 1000
+
+    for i, p in enumerate(replies):
+        peer = precise(i+1, "peer", p.peer)
+        arrival = precise(i+1, "arrival", p.arrival)
+        require(not arrival or 0 <= peer <= arrival)
+        replies[i] = p._replace(peer=peer, arrival=arrival)
     commit = stats["commit"] // 1000
     require(SWITCH < commit < END and "witness=1" in requests[commit-1])
     via = replies[commit-1].via
@@ -70,26 +97,30 @@ def check(log, size, mode, control=None):
     require(rows("retry ") == ([f"retry delay_ms={delay} attempts={len(expected)}"] if delay else []))
     repeats, sends, routes = rows("repeat "), rows("resend "), rows("retry_route ")
     require(len(repeats) == len(sends) == len(routes) == len(expected) <= 15)
-    if delay:
-        cutoff = expected[0]*1000 + delay if expected else END*1000
-        require(control is not None and prefix(trace, cutoff) == prefix(control, cutoff))
-
     extra = {}
     for j, i in enumerate(expected):
         rid = END + j + 1
         sent = i*1000 + delay
         require(re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=-?\d+ b=-?\d+", sends[j]))
-        route = re.fullmatch(rf"retry_route id={rid} peer=(\d+) survivor=(\d+) link=(-1|0|1) hop=(\d+)", routes[j])
-        require(route and int(route[4]) in (int(route[1]), int(route[2]), 0xfffe))
+        if sent < promotion:
+            route = re.fullmatch(rf"retry_route id={rid} child=(\d+) survivor=(\d+)", routes[j])
+            require(route and int(route[1]) == mappings[0][0] and int(route[1]) & 0x3ff)
+        else:
+            route = re.fullmatch(rf"retry_route id={rid} peer=(\d+) survivor=(\d+) link=(-1|0|1) hop=(\d+)", routes[j])
+            require(route and int(route[1]) == mappings[0][1] and int(route[4]) in (int(route[1]), int(route[2]), 0xfffe))
         match = re.fullmatch(rf"repeat id={rid} parent={i+1} arrival_ms=(\d+) via=([A-]) peer_ms=(-1|\d+)", repeats[j])
         require(match)
         arrival, peer = int(match[1]), int(match[3])
+        arrival = precise(rid, "arrival", arrival)
+        peer = precise(rid, "peer", peer)
         require((arrival == 0) == (match[2] == "-"))
         require(peer == -1 or sent <= peer <= END*1000)
         require(not arrival or 0 <= peer <= arrival <= END*1000)
         extra[i] = arrival, peer
 
+    require(not stamps)
     blocked = set()
+    stats["blocked"] = []
     for row in rows("withdraw_blocked"):
         match = re.fullmatch(r"withdraw_blocked id=(\d+) ms=(\d+)", row)
         require(match)
@@ -101,6 +132,10 @@ def check(log, size, mode, control=None):
             arrival, peer = extra[expected[rid-END-1]]
         require(not arrival and 0 <= peer <= ms)
         blocked.add(rid)
+        stats["blocked"].append((rid, ms))
+    if delay:
+        cutoff = expected[0]*1000 + delay if expected else END*1000
+        require(control is not None and prefix(trace, cutoff) == prefix(control, cutoff))
 
     counts = Counter(attempts=END-commit, retries=len(extra), witness_b=int(via == "B"))
     elapsed = []
@@ -122,6 +157,9 @@ def check(log, size, mode, control=None):
         counts["rescued"] += rescued
         counts["rescued_both_at_peer"] += rescued and both
         counts["both_at_peer"] += both
+        counts["both_by_deadline"] += both and max(original.peer, peer) <= deadline
+        counts["retry_unneeded"] += i in extra and 0 < original.arrival <= deadline
+        counts["before_promotion"] += i in extra and i*1000 + delay < promotion
         counts["both_replied"] += bool(original.arrival and repeat)
         # A retry can change routing for the following primary. Compare
         # original IDs alone, without crediting a retry as an original.
@@ -162,10 +200,11 @@ def main(build, count, first=1):
                         for s in ("on_time", "late", "missing")),
                       *(f"{k}={totals[k]}" for k in ("primary_missing_peer_seen", "retry_missing_peer_seen",
                                                       "rescued", "rescued_both_at_peer", "both_at_peer",
-                                                      "both_replied", "primary_gained", "primary_lost",
+                                                      "both_by_deadline", "both_replied", "retry_unneeded", "before_promotion",
+                                                      "primary_gained", "primary_lost",
                                                       "changed_after_retry")),
                       "retry_elapsed_ms=" + spread(times), flush=True)
-    print(f"PASS  {count} seeds per payload, withdrawal with no retry and 750/900 ms retries")
+    print(f"PASS  {count} seeds per payload, withdrawal with no retry and 250/500/750/900 ms retries")
 
 
 if __name__ == "__main__":

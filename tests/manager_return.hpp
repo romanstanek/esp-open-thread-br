@@ -71,12 +71,22 @@ struct ManagerReturn
         parent[echo.extra] = original;
         // Observe the route only after the host's decision to resend.
         auto target = otThreadGetRloc16(&peer.GetInstance());
-        otRouterInfo info{};
-        auto status = otThreadGetRouterInfo(&a.GetInstance(), target, &info);
-        VerifyOrQuit(status == OT_ERROR_NONE || status == OT_ERROR_NOT_FOUND);
-        printf("retry_route id=%u peer=%u survivor=%u link=%d hop=%u\n", id, target,
-               otThreadGetRloc16(&b.GetInstance()), status == OT_ERROR_NONE ? int(info.mLinkEstablished) : -1,
-               a.Get<RouterTable>().GetNextHop(target));
+        if (peer.Get<Mle::Mle>().IsChild())
+        {
+            // An early retry can precede promotion. A child locator is
+            // not a valid argument for the router information query.
+            VerifyOrQuit(stop && !peerUpgrade && target == childLocator);
+            printf("retry_route id=%u child=%u survivor=%u\n", id, target, otThreadGetRloc16(&b.GetInstance()));
+        }
+        else
+        {
+            otRouterInfo info{};
+            auto status = otThreadGetRouterInfo(&a.GetInstance(), target, &info);
+            VerifyOrQuit(status == OT_ERROR_NONE || status == OT_ERROR_NOT_FOUND);
+            printf("retry_route id=%u peer=%u survivor=%u link=%d hop=%u\n", id, target,
+                   otThreadGetRloc16(&b.GetInstance()), status == OT_ERROR_NONE ? int(info.mLinkEstablished) : -1,
+                   a.Get<RouterTable>().GetNextHop(target));
+        }
         printf("resend id=%u ms=%u ingress=%c a=%d b=%d\n", id, ms, survivor ? 'B' : 'A',
                Locator(&a.GetInstance(), echo.dst), Locator(&b.GetInstance(), echo.dst));
         VerifyOrQuit(weight_wire_ping(id, ms) == 1);
