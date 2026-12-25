@@ -17,7 +17,7 @@ struct WiredTrial {
     otUdpSocket listener{};
     uint8_t token = 0;
     unsigned attempted = 0, forwarded = 0, delivered = 0, returned = 0, emitted = 0, received = 0;
-    uint32_t replyRouter = 0;
+    uint32_t replyRouter = 0, requestAt = 0, returnAt = 0;
     uint16_t nextHop = 0;
 
     uint16_t servicePort = 0;
@@ -44,7 +44,8 @@ struct WiredTrial {
         CheckUdp(in, trial.host, trial.endpoint, 49153, trial.servicePort);
         ++trial.attempted;
         VerifyOrQuit(in[7] == 64 && in[48] == trial.token);
-        int length = trial.Policy(*trial.gateway).forward(true, in, sizeof(in), Now(), out);
+        trial.requestAt = Now();
+        int length = trial.Policy(*trial.gateway).forward(true, in, sizeof(in), trial.requestAt, out);
         if (!length) return true;
         VerifyOrQuit(length == sizeof(in) && out[7] == 63);
         ++trial.forwarded;
@@ -72,7 +73,8 @@ struct WiredTrial {
             VerifyOrQuit(otThreadGetRloc16(&path.node->GetInstance()) == trial.nextHop);
             ++trial.returned;
             trial.replyRouter = path.node->GetId();
-            int length = trial.Policy(*path.node).forward(false, in, sizeof(in), Now(), out);
+            trial.returnAt = Now();
+            int length = trial.Policy(*path.node).forward(false, in, sizeof(in), trial.returnAt, out);
             if (length) {
                 VerifyOrQuit(length == sizeof(in) && out[7] == 63);
                 ++trial.emitted;
@@ -82,6 +84,8 @@ struct WiredTrial {
         otMessageFree(message);
     }
 
+    bool holdEcho = false;
+    uint8_t pendingEcho = 0;
     static void Echo(void *context, otMessage *message, const otMessageInfo *info)
     {
         auto &trial = *static_cast<WiredTrial *>(context);
@@ -92,18 +96,27 @@ struct WiredTrial {
                      info->mPeerPort == 49153 && info->mSockPort == 5540 && byte == trial.token &&
                      otIp6IsAddressEqual(&info->mPeerAddr, &trial.host) &&
                      otIp6IsAddressEqual(&info->mSockAddr, &trial.endpoint));
-        SuccessOrQuit(AsCoreType(trial.publisher).Get<NetworkData::Leader>().RouteLookup(
-            trial.endpoint, trial.host, trial.nextHop));
         ++trial.delivered;
+        if (trial.holdEcho) {
+            VerifyOrQuit(!trial.pendingEcho);
+            trial.pendingEcho = byte;
+        } else {
+            trial.SendEcho(byte);
+        }
+    }
+
+    void SendEcho(uint8_t byte)
+    {
+        SuccessOrQuit(AsCoreType(publisher).Get<NetworkData::Leader>().RouteLookup(endpoint, host, nextHop));
         otMessageInfo reply{};
-        reply.mPeerAddr = trial.host;
-        reply.mPeerPort = info->mPeerPort;
-        reply.mSockAddr = trial.endpoint;
+        reply.mPeerAddr = host;
+        reply.mPeerPort = 49153;
+        reply.mSockAddr = endpoint;
         reply.mHopLimit = 64;
-        auto *packet = otUdpNewMessage(trial.publisher, nullptr);
+        auto *packet = otUdpNewMessage(publisher, nullptr);
         VerifyOrQuit(packet);
         SuccessOrQuit(otMessageAppend(packet, &byte, 1));
-        SuccessOrQuit(otUdpSend(trial.publisher, &trial.listener, packet, &reply));
+        SuccessOrQuit(otUdpSend(publisher, &listener, packet, &reply));
     }
 
     otInstance *publisher = nullptr;
@@ -171,10 +184,11 @@ struct WiredTrial {
         Policy(b).off();
     }
 
-    void Probe(Core &sim, Node &lan, Node &via, uint16_t service, bool allow, Node *expectedReturn = nullptr, bool denyReply = false)
+    void SendProbe(Core &sim, Node &lan, Node &via, uint16_t service, bool boundary = false)
     {
         gateway = &via;
         replyRouter = 0;
+        requestAt = returnAt = 0;
         servicePort = service;
         VerifyOrQuit(token < 255);
         ++token;
@@ -182,12 +196,60 @@ struct WiredTrial {
         auto *message = lan.Get<Ip6::Ip6>().NewMessage();
         VerifyOrQuit(message);
         SuccessOrQuit(message->AppendBytes(&token, 1));
+        holdEcho = boundary;
         lan.mInfraIf.SendUdp(host, endpoint, 49153, service, *message);
-        sim.AdvanceTime(3000);
+        if (boundary) {
+            // Give the endpoint a one-tick response floor even when TREL
+            // delivers the request in the same tick. Never advance in Echo.
+            sim.AdvanceTime(1);
+            holdEcho = false;
+            if (pendingEcho) {
+                SendEcho(pendingEcho);
+                pendingEcho = 0;
+            }
+            sim.AdvanceTime(2999);
+        } else {
+            sim.AdvanceTime(3000);
+        }
         printf("wired token=%u via=%u attempts=%u forwarded=%u delivered=%u returned=%u received=%u reply_via=%u\n",
                token, via.GetId(), attempted, forwarded, delivered, returned, received, replyRouter);
+    }
+
+    void CheckProbe(bool allow, Node *expectedReturn, bool denyReply)
+    {
         if (expectedReturn) VerifyOrQuit(replyRouter == expectedReturn->GetId());
         VerifyOrQuit(attempted == 1 && forwarded == allow && delivered == allow &&
                      returned == allow && emitted == (allow && !denyReply) && received == emitted);
+    }
+
+    void Probe(Core &sim, Node &lan, Node &via, uint16_t service, bool allow, Node *expectedReturn = nullptr, bool denyReply = false)
+    {
+        SendProbe(sim, lan, via, service);
+        CheckProbe(allow, expectedReturn, denyReply);
+    }
+
+    void TimedProbe(Core &sim, Node &lan, Node &via, uint16_t service)
+    {
+        // A request just before expiry may still reach the publisher while
+        // the independent return-direction check rejects the response.
+        const uint32_t grant = survivorRenewed ? survivorRenewed : armed;
+        SendProbe(sim, lan, via, service);
+        VerifyOrQuit(attempted == 1 && requestAt >= grant);
+        const uint32_t requestAge = requestAt - grant;
+        const bool allow = requestAge < 300000;
+        if (allow) VerifyOrQuit(returnAt >= requestAt);
+        CheckProbe(allow, allow ? &via : nullptr, allow && returnAt - grant >= 300000);
+        printf("wired_age request_ms=%u return_ms=%d\n", requestAge, allow ? int(returnAt - grant) : -1);
+    }
+
+    void BoundaryProbe(Core &sim, Node &lan, Node &via, uint16_t service, bool rearm)
+    {
+        const uint32_t grant = rearm ? Now() : armed;
+        if (rearm) Policy(via).arm(grant);
+        SendProbe(sim, lan, via, service, true);
+        CheckProbe(true, &via, !rearm);
+        VerifyOrQuit(requestAt - grant == (rearm ? 0u : 299999u) &&
+                     returnAt > requestAt && returnAt - requestAt <= 3000);
+        printf("wired_boundary request_ms=%u return_ms=%u floor_ms=1\n", requestAt - grant, returnAt - grant);
     }
 };

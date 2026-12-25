@@ -60,6 +60,13 @@ sequence number distinguished a local IPv6 submission failure on P4
 from a queued reply on MP10. These observations came from fixtures.
 The installed images cannot attribute the physical mesh timeout.
 
+In [200 paired Nexus simulations](docs/srp.md#standby-grant-age-at-rediscovery),
+discovery recovered 168.0–222.8 seconds after the cut. The standby had
+150 seconds of UDP permission left. Every first request failed at ingress
+with the original grant. Refreshing it before the cut delivered 200/200
+round trips without changing discovery timing. This result is specific
+to the simulated UDP policy and does not explain the physical mesh timeout.
+
 [Replaying 28 physical handoffs](FAILOVER-PLAN.md#historical-timeout-replay)
 confirmed that all nine immediate-withdrawal timeout warnings remained
 unanswered. Staged trials delivered 532/532 replies. The host logs lack
@@ -232,10 +239,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 39 hours 40 minutes the four boards had 477 samples
-with no reported health issues. All 19,040 wired replies arrived through
-MP10, including three that took at least one second. Of 9,520 mesh
-probes, 9,519 returned. In round 2762 the P4 CLI
+zero-loss check. At 40 hours 10 minutes the four boards had 483 samples
+with no reported health issues. All 19,280 wired replies arrived through
+MP10, including three that took at least one second. Of 9,640 mesh
+probes, 9,639 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

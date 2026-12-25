@@ -105,6 +105,22 @@ for schedule in 999 1000 1001 1091 1197 1317 1199 1200 1201 3199 3200 3201; do
     fi
 done
 echo "PASS  controlled SRP startup and retry across 1000, 1200 and 3200 ms deadlines"
+# A successful standalone replay must preserve the original failure status.
+fixture="$build/startup-runs/pending-overrun.txt"
+cat > "$fixture" <<'EOF'
+00:00:00.000 TestSrpAdvProxyPendingNameConflicts
+00:00:20.000 AdvanceTime for 2.000
+00:00:22.000 [I] SrpClient-----: Use random tx jitter 1030 from [10, 1392]
+00:00:22.000 AdvanceTime for 1.000
+FAILED TestSrpAdvProxyPendingNameConflicts:2989 - VerifyOrQuit(advProxy->GetCounters().mAdvTotal == 1)
+EOF
+status=0
+python3 tools/srp-trace.py --openthread "$ot" --replay-initial "$build/openbr-startup-boundary" \
+    "$fixture" > "$fixture.report" || status=$?
+test "$status" -eq 1
+grep -Fxq 'finding test=TestSrpAdvProxyPendingNameConflicts kind=initial_jitter_exceeds_wait overrun_ms=30 check_ms=23000' "$fixture.report"
+grep -Fxq 'Controlled replay only: first send at 1030 ms, both conflicts rejected, registration and removal confirmed. Original assertion failed.' "$fixture.report"
+echo "PASS  replay of a 30 ms SRP overrun preserves the original failure"
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

@@ -39,6 +39,29 @@ succeeded. The standalone upstream suite later passed with fresh
 draws. The failed process ended at the assertion, so its subsequent
 behavior is unknown.
 
+During the standby grant tests, the same assertion failed with a
+1,030 ms draw from 10–1,392 ms. The measured delay reproduced the
+30 ms overrun in the standalone simulator. A reduced trace in
+`tools/test-srp.sh` now exercises the analyzer with that simulator.
+It requires both conflict rejections, registration and removal in
+the replay, and exit status 1 for the failed original assertion.
+
+In 100 additional independent invocations of the unmodified
+`ot-test-srp_adv_proxy` binary, 93 finished successfully. The other
+seven stopped with the following last active scenarios and logged
+initial delays. Each invocation stops at its first failed assertion,
+so later scenarios have fewer observations.
+
+| Last active scenario | Check after (ms) | Initial draws on failed runs (ms) |
+| --- | ---: | --- |
+| PendingNameConflicts | 1,000 | 1,048, 1,049, 1,072, 1,222 |
+| DelayedCallback | 1,000 | 1,068, 1,260 |
+| ReplacedEntries | 1,200 | 1,315 |
+
+All four named pending-conflict delays passed separate controlled
+replays. The other three traces ended at a shared key-count helper
+and were excluded from automatic replay. No upstream wait changed.
+
 The report compares the first logged DNS-SD key registration with the
 test deadline. For `ReplacedEntries` it also reports time left after the
 first response timeout. The retry can reuse existing DNS-SD requests.
@@ -2136,6 +2159,63 @@ of the 200 seed pairs. Grant changes and probe traffic are unnecessary
 to reproduce this gap. The early power cuts therefore do not establish
 continuous discovery. Repeat both cut timings on the bench with continuous
 browser logs and multicast capture.
+
+### Standby grant age at rediscovery
+
+In Nexus, both routers initially granted the same UDP path for 300 seconds.
+After a successful baseline echo, the first SRP server lost power exactly
+150 seconds into the grant. In `--wired-fresh` the harness renewed only
+the standby's permission just before the cut. In `--wired-aged` it left
+both grants alone. Each seed used the same cut and service update in
+both runs. The verifier compared the baseline path, pre-probe log,
+server selection, registration, browser observations and request timing.
+
+Across seeds 1–100, each pair rediscovered TXT `v=2` at the same time.
+The browser retained its cache throughout. This tests an updated
+listing without requiring the survivor to publish every record anew.
+The table gives simulated seconds from power loss to rediscovery and
+successful first round trips via the survivor.
+
+| TREL | Rediscovery, min / median / max | Original grant | Refreshed grant |
+| --- | ---: | ---: | ---: |
+| Off | 168.0 / 173.2 / 222.8 | 0/100 | 100/100 |
+| On | 168.4 / 173.7 / 196.7 | 0/100 | 100/100 |
+
+Only 150 seconds remained on the original grant. Even the earliest
+request arrived 18 seconds after expiry. All 200 failures occurred at
+ingress, before the Thread endpoint saw a request. After explicitly
+rearming the survivor, all 400 runs delivered a new echo and verified
+service withdrawal. Record both grant age and the first successful
+round trip during physical testing. A complete listing alone cannot
+establish that the path works.
+
+The separate `--wired-boundary` control uses the early cut from
+`--wired`. After a successful echo on the survivor, the next request
+arrives at grant age 299,999 ms. The peer waits until at least one
+millisecond after the probe started before replying. This forces the
+return check across expiry even with same-tick delivery. The same
+router forwarded all 200 requests to the peer and blocked all 200
+replies. Of those replies, 45 with TREL and 31 without arrived exactly
+at 300,000 ms. The rest arrived one to three milliseconds later.
+All 200 rearmed probes succeeded with the same response timing rule.
+
+Run the full comparison after building both Nexus profiles. The routine
+suite runs five pairs and a single boundary seed per selected profile.
+
+```bash
+set -e
+for build in build-ot-return build-ot-radio; do
+    python3 tests/srp_grant_age.py "$build" --seeds 100
+    python3 tests/srp_grant_age_controls.py "$build"
+    for seed in {1..100}; do
+        OT_NEXUS_SEED=$seed "$build/openbr-srp-handoff" --wired-boundary
+    done
+done
+```
+
+These simulations use the production forwarding policy with grants
+supplied by the harness. They do not enable automatic renewal or exercise
+a physical Matter device.
 
 ### Cache expiry and client timeout switching
 

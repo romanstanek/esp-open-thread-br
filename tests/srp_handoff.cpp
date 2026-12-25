@@ -407,7 +407,10 @@ int main(int argc, char **argv)
     bool returning = late || (argc == 2 && !strcmp(argv[1], "--aged-return"));
     bool aged = argc == 2 && !strcmp(argv[1], "--aged");
     bool split = argc == 2 && !strcmp(argv[1], "--split-grants");
-    wired = split || (argc == 2 && !strcmp(argv[1], "--wired"));
+    bool freshGrant = argc == 2 && !strcmp(argv[1], "--wired-fresh");
+    bool timedGrant = freshGrant || (argc == 2 && !strcmp(argv[1], "--wired-aged"));
+    bool boundary = argc == 2 && !strcmp(argv[1], "--wired-boundary");
+    wired = split || timedGrant || boundary || (argc == 2 && !strcmp(argv[1], "--wired"));
     WiredTrial trial;
     bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
@@ -559,6 +562,14 @@ int main(int argc, char **argv)
             VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second));
         } else {
             trial.Probe(sim, lan, first, srv, true);
+            if (timedGrant) {
+                VerifyOrQuit(WiredTrial::Now() - trial.armed < 150000);
+                sim.AdvanceTime(150000 - (WiredTrial::Now() - trial.armed));
+                VerifyOrQuit(Complete(1) && resolvedAddress == trial.endpoint && selected(first) &&
+                             Live(first) && !Live(second) && Advertised(peer, old) && Advertised(peer, replacement));
+                trial.CheckPrefixes(first);
+                trial.CheckPrefixes(second);
+            }
         }
     } else if (aged || returning || retry) {
         sim.AdvanceTime(315000);
@@ -703,6 +714,15 @@ int main(int argc, char **argv)
     sampleLink(0);
     if (aged) sim.SetInfraIfImpairmentHook(nullptr);
     if (cut) {
+        if (timedGrant) {
+            const uint32_t now = WiredTrial::Now();
+            VerifyOrQuit(now - trial.armed == 150000);
+            if (freshGrant) {
+                trial.Policy(second).arm(now);
+                trial.survivorRenewed = now;
+            }
+            printf("wired_cut age_ms=%u refreshed=%u\n", now - trial.armed, unsigned(freshGrant));
+        }
         first.SetPowered(false);
     } else {
         SuccessOrQuit(otMdnsSetEnabled(&first.GetInstance(), false, 1));
@@ -817,7 +837,25 @@ int main(int argc, char **argv)
         if (wired) {
             VerifyOrQuit(resolvedAddress == trial.endpoint);
             trial.CheckPrefixes(second);
-            if (split) {
+            if (timedGrant) {
+                VerifyOrQuit(WiredTrial::Now() - trial.armed == 150000 + resolved);
+                trial.TimedProbe(sim, lan, second, srv);
+                VerifyOrQuit(Complete(2) && resolvedAddress == trial.endpoint && selected(second) && Live(second, 2));
+                trial.Policy(second).arm(WiredTrial::Now());
+                trial.Probe(sim, lan, second, srv, true, &second);
+                VerifyOrQuit(Complete(2) && resolvedAddress == trial.endpoint && selected(second) && Live(second, 2));
+            } else if (boundary) {
+                trial.Probe(sim, lan, second, srv, true, &second);
+                uint32_t age = WiredTrial::Now() - trial.armed;
+                VerifyOrQuit(age < 299999);
+                sim.AdvanceTime(299999 - age);
+                for (bool rearm : {false, true}) {
+                    VerifyOrQuit(Complete(2) && resolvedAddress == trial.endpoint && selected(second) && Live(second, 2));
+                    trial.CheckPrefixes(second);
+                    trial.BoundaryProbe(sim, lan, second, srv, rearm);
+                }
+                VerifyOrQuit(Complete(2) && resolvedAddress == trial.endpoint && selected(second) && Live(second, 2));
+            } else if (split) {
                 VerifyOrQuit(trial.survivorRenewed && WiredTrial::Now() - trial.survivorRenewed < 300000);
                 // DNS-SD recovery cannot replace the survivor's missing grant.
                 trial.Probe(sim, lan, second, srv, false);
@@ -853,6 +891,8 @@ int main(int argc, char **argv)
         if (lease) puts("PASS  measured SRP renewal traffic, takeover, UDP delivery and withdrawal");
         else if (retry) puts("PASS  timeout switch preserves discovery before old server removal");
         else if (split) puts("PASS  independent router grants gate both directions through expiry, revocation and SRP failover");
+        else if (timedGrant) puts("PASS  timed survivor grant, rearm and withdrawal");
+        else if (boundary) puts("PASS  same-router reply expiry and rearm");
         else if (wired) puts("PASS  discovered LAN UDP round trips across SRP failover and enforces grants");
         else puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");
         return 0;
