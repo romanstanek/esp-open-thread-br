@@ -384,6 +384,53 @@ Run `python3 -B tests/timed_fleet.py --local-builds` to check the four
 incremental BTMF images and replay a synthetic 48-hour trace. This
 exercise does not qualify a clean build or a physical endurance run.
 
+#### Distinguishing a rejected host reply from a late one
+
+The [lwIP echo test](../tests/host_echo_lwip.py) uses Nexus for
+OpenThread and the pinned lwIP IPv6 and ICMPv6 input paths, including
+OpenBR's local destination hook. The same lwIP interface stays up
+throughout each trial. The adapter checks the addresses, checksum,
+identifier, sequence and payload even when the output callback returns
+`ERR_MEM`. The pinned ICMPv6 responder consumes the request in both
+cases. Success from `ip6_input` alone does not establish output.
+
+Six consecutive commands start 30 simulated seconds apart. The first
+five target a mesh-local EID. The host processes each request 250 ms
+after the ping starts. The final command targets a router locator.
+Each command has a one-second deadline. The table covers 100 seeds with
+TREL and 100 without. Times are measured from ping start to the sender's
+OpenThread reply callback.
+
+| Step | Host output | OpenThread result | On time | Callback range (ms) |
+| --- | --- | --- | ---: | ---: |
+| Baseline | Accepted | s | 200/200 | 250–252 |
+| Reject | Driver returns ERR_MEM | s | 0/200 | Absent |
+| Recover | Accepted | s | 200/200 | 250–252 |
+| Delay | Accepted, held 950 ms | s | 0/200 | 1,200–1,202 |
+| Recover again | Accepted | s | 200/200 | 250–252 |
+| Locator | Host bypassed | q | 200/200 | 0–4 |
+
+The same `relative_delay` function used by the physical soak report
+returned no estimate for the missing reply. For the delayed reply it
+estimated 947.0–953.5 ms of excess return time with a median of 950 ms
+in each profile. The test requires an estimate within 10 ms of the
+injected hold. It uses shared virtual time and does not measure drift
+between physical boards.
+
+After building both Nexus targets, run the following commands.
+
+```sh
+python3 tests/host_echo_lwip.py build-ot-return --seeds 100
+python3 tests/host_echo_lwip.py build-ot-radio --seeds 100
+```
+
+The test injects refusal at lwIP output and holds the lwIP-generated
+reply for 950 ms before calling `otIp6Send`. Nexus advances the clock
+with lwIP timers disabled. The test does not run the ESP task scheduler,
+fill the device transmit queue or reproduce the cause of either
+physical timeout. A future bench capture needs host output and queue
+observations to distinguish rejection from loss after submission.
+
 #### Router neighbor history
 
 The FTD host registers one OpenThread neighbor table callback under

@@ -269,9 +269,12 @@ extern "C" void lab_echo_outcome(otInstance *instance, uint16_t seq, char outcom
     handling = {instance, handling.count + 1, seq, outcome};
 }
 
+extern "C" int host_echo_lwip(const uint8_t *request, uint8_t *reply, bool reject);
+
 // Mirror esp_openthread_netif_glue_init's filtering and echo mode. The
-// callback below stands in for the host stack, without lwIP or ESP queues.
-static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, const lab_echo_metrics &right)
+// callback hands the packet to either a stub or lwIP, without ESP queues.
+static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, const lab_echo_metrics &right,
+                     bool lwip)
 {
     struct Host {
         uint8_t request[80]; // IPv6, ICMPv6 echo header, 32 bytes of ping data
@@ -292,8 +295,11 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
     }, &host);
     otIp6SetReceiveFilterEnabled(ot, true);
     otIcmp6SetEchoMode(ot, OT_ICMP6_ECHO_HANDLER_RLOC_ALOC_ONLY);
-    enum Mode { Silent, Stub, Locator };
-    for (auto mode : {Silent, Stub, Locator}) {
+    enum Mode { Silent, Stub, Accepted, Rejected, Delayed, Locator };
+    uint16_t previous = 0;
+    bool havePrevious = false;
+    auto probe = [&](Mode mode) {
+        const uint32_t start = otPlatAlarmMilliGetNow();
         const auto requests = right.requests, replies = left.replies;
         const auto before = host.count;
         const auto handled = handling.count;
@@ -305,12 +311,28 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
         sim.AdvanceTime(250);
         VerifyOrQuit(right.requests == requests + 1);
         const auto seq = right.history.req[requests % LAB_ECHO_DEPTH];
+        if (havePrevious) VerifyOrQuit(seq == static_cast<uint16_t>(previous + 1));
+        previous = seq;
+        havePrevious = true;
         if (mode != Locator) {
             auto *p = host.request;
             VerifyOrQuit(host.count == before + 1 && !result.callbacks && left.replies == replies &&
                          !memcmp(p + 8, config.mSource.mFields.m8, 16) &&
                          !memcmp(p + 24, config.mDestination.mFields.m8, 16) && (p[46] << 8 | p[47]) == seq);
-            if (mode == Stub) {
+            uint8_t output[sizeof(host.request)]{};
+            if (lwip) {
+                // Retain the rejected packet for validation too. Only an
+                // accepted host output may enter the Thread transmit path.
+                int length = host_echo_lwip(p, output, mode == Rejected);
+                VerifyOrQuit(length == (mode == Rejected ? 0 : int(sizeof(output))));
+                VerifyOrQuit((output[0] >> 4) == 6 && !output[4] && output[5] == 40 &&
+                             output[6] == 58 && output[7] && output[40] == 129 && !output[41] &&
+                             !memcmp(output + 8, p + 24, 16) && !memcmp(output + 24, p + 8, 16) &&
+                             !memcmp(output + 44, p + 44, sizeof(output) - 44));
+                unsigned sum = 40 + 58;
+                for (unsigned i = 8; i < sizeof(output); i += 2) sum += (output[i] << 8) | output[i+1];
+                VerifyOrQuit(sum % 65535 == 0);
+            } else if (mode == Stub) {
                 // Preserve the request ID, sequence and timestamp. Swapping
                 // addresses leaves the IPv6 pseudo-header sum unchanged.
                 memcpy(p + 8, config.mDestination.mFields.m8, 16);
@@ -322,25 +344,71 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
                 while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
                 p[42] = uint8_t(~sum >> 8);
                 p[43] = uint8_t(~sum);
+            }
+            if (mode == Accepted || mode == Delayed) {
+                // Same attached-device settings as ESP's netif glue. Submit
+                // directly here instead of modeling its eventfd and queue.
+                otMessageSettings settings{};
+                settings.mLinkSecurityEnabled = true;
+                settings.mPriority = OT_MESSAGE_PRIORITY_NORMAL;
+                auto *reply = otIp6NewMessage(ot, &settings);
+                VerifyOrQuit(reply);
+                SuccessOrQuit(otMessageAppend(reply, output, sizeof(output)));
+                if (mode == Delayed) {
+                    // Hold an accepted message past the one-second CLI wait.
+                    sim.AdvanceTime(950);
+                    VerifyOrQuit(result.completed == 1 && !result.received && !result.callbacks &&
+                                 left.replies == replies && otPlatAlarmMilliGetNow() - start == 1200);
+                }
+                SuccessOrQuit(otIp6Send(ot, reply));
+            } else if (mode == Stub) {
                 auto *reply = otIp6NewMessageFromBuffer(ot, p, sizeof(host.request), nullptr);
                 VerifyOrQuit(reply);
                 otMessageSetOrigin(reply, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
                 SuccessOrQuit(otIp6Send(ot, reply));
             }
         }
-        sim.AdvanceTime(1050);
-        const unsigned success = mode != Silent;
+        sim.AdvanceTime(mode == Delayed ? 100 : 1050);
+        const unsigned observed = mode != Silent && mode != Rejected;
+        const unsigned success = observed && mode != Delayed;
         VerifyOrQuit(handling.count == handled + 1 && handling.instance == ot && handling.seq == seq &&
                      handling.outcome == (mode == Locator ? 'q' : 's'));
         VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success &&
                      host.count - before == unsigned(mode != Locator) && right.requests == requests + 1 &&
-                     left.replies - replies == success);
-        if (success) VerifyOrQuit(result.seq == seq && left.history.reply[replies % LAB_ECHO_DEPTH] == seq);
-        printf("host_echo target=%s callback=%u stub=%u received=%u outcome=%c\n", mode == Locator ? "rloc" : "mleid",
-               host.count - before, unsigned(mode == Stub), result.received, handling.outcome);
+                     left.replies - replies == observed);
+        if (success) VerifyOrQuit(result.seq == seq);
+        const auto slot = replies % LAB_ECHO_DEPTH;
+        if (observed) VerifyOrQuit(left.history.reply[slot] == seq);
+        const uint32_t elapsed = observed ? left.history.reply_ms[slot] - start : 0;
+        if (mode == Delayed) VerifyOrQuit(elapsed >= 1200 && elapsed <= 1300);
+        if (lwip) {
+            const uint32_t requestMs = right.history.req_ms[requests % LAB_ECHO_DEPTH] - start;
+            VerifyOrQuit(requestMs <= 250);
+            printf("lwip_echo target=%s seq=%u outcome=%c callback=%u output=%s received=%u reply_ms=%d start_ms=%u request_ms=%u\n",
+                   mode == Locator ? "rloc" : "mleid", unsigned(seq), handling.outcome, host.count - before,
+                   mode == Locator ? "bypass" : mode == Rejected ? "rejected" : "accepted",
+                   result.received, observed ? int(elapsed) : -1, unsigned(start), unsigned(requestMs));
+            // Match the endurance collector's 30-second command spacing.
+            sim.AdvanceTime(28700);
+        } else {
+            printf("host_echo target=%s callback=%u stub=%u received=%u outcome=%c\n", mode == Locator ? "rloc" : "mleid",
+                   host.count - before, unsigned(mode == Stub), result.received, handling.outcome);
+        }
+    };
+    if (lwip) {
+        probe(Accepted);
+        probe(Rejected);
+        probe(Accepted);
+        probe(Delayed);
+        probe(Accepted);
+    } else {
+        probe(Silent);
+        probe(Stub);
     }
+    probe(Locator);
     otIp6SetReceiveCallback(ot, nullptr, nullptr);
-    puts("PASS  locator-only OpenThread echo and simulated host response");
+    puts(lwip ? "PASS  locator-only OpenThread echo and lwIP output recovery" :
+                "PASS  locator-only OpenThread echo and simulated host response");
 }
 
 int main(int argc, char **argv)
@@ -348,7 +416,8 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--edge")) return EdgeTrial(argv[2], true);
     if (argc == 3 && !strcmp(argv[1], "--keep-edge-down")) return EdgeTrial(argv[2], false);
     bool loss = argc == 2 && !strcmp(argv[1], "--loss");
-    bool hostEcho = argc == 2 && !strcmp(argv[1], "--host-echo");
+    bool lwipEcho = argc == 2 && !strcmp(argv[1], "--lwip-echo");
+    bool hostEcho = lwipEcho || (argc == 2 && !strcmp(argv[1], "--host-echo"));
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
     bool fixed = argc == 3 && !strcmp(argv[1], "--promotion-ms");
@@ -402,7 +471,7 @@ int main(int argc, char **argv)
     if (hostEcho) {
         sim.AdvanceTime(120000);
         VerifyOrQuit(b.Get<Mle::Mle>().IsRouter());
-        HostEcho(sim, a, b, left, right);
+        HostEcho(sim, a, b, left, right, lwipEcho);
         return 0;
     }
     if (deadline) {

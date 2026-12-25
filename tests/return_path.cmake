@@ -50,6 +50,13 @@ function(openbr_return_path)
     target_include_directories(openbr-srp-split PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../main" "${CMAKE_SOURCE_DIR}/tests/nexus")
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/discovered_transit.cmake")
     openbr_discovered_transit()
+    if(OT_PING_SENDER)
+        # Use the same lwIP and firmware input hooks as wired discovery.
+        # Keep the lwIP port headers private to the C adapter.
+        add_library(host_echo_lwip STATIC "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host_echo_lwip.c")
+        target_link_libraries(host_echo_lwip PRIVATE discovered_lan)
+        target_link_libraries(openbr-echo-metrics PRIVATE host_echo_lwip)
+    endif()
     target_link_libraries(openbr-renumber PRIVATE discovered_a discovered_b)
     if(OPENBR_RADIO_ONLY)
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../boards/first_ra.cmake")
