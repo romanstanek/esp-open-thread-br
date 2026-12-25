@@ -3844,6 +3844,48 @@ These Nexus runs use simulated Ethernet and radio. The result suggests
 a mixed-size bench comparison. It does not establish a forwarding
 policy for arbitrary UDP traffic or Matter commands.
 
+#### First-hop evidence during peer promotion
+
+[The transmit comparison](tests/withdraw_tx.py) repeats the adaptive
+arm with an OpenThread transmit callback on each admitted request and
+retry. After building both profiles as above, run
+
+```sh
+python3 tests/withdraw_tx.py build-ot-weight-recovery-board 300
+python3 tests/withdraw_tx.py build-ot-weight-recovery 300
+```
+
+For each starting order and seed, the runner checks the adaptive arm
+against the no-retry control through the first retry. It then requires
+the entire adaptive log to match the uninstrumented run after removing
+only the callback lines. Each sent ID must have exactly one callback.
+An `OK` result for these unicast requests means the immediate neighbor
+acknowledged all fragments. The recorded mesh destination is the
+message metadata at callback time. Zero alone cannot distinguish an
+uninitialized value from a valid locator.
+
+All 1,200 pairs matched. Of 277 retries, 220 recovered a missed
+deadline and 57 went unanswered. None of those 57 retries reached
+the peer's echo handler. In each case A's lookup for the promoted
+router showed no next hop when the retry began.
+
+| Original sent relative to promotion | A's cache at retry | Retry result | Original reached peer | Count |
+| --- | --- | --- | --- | ---: |
+| Before | Former child locator | OK, former child destination | Yes | 13 |
+| Before | Former child locator | OK, former child destination | No | 15 |
+| After | Absent | NoRoute | No | 29 |
+
+All 57 originals received first-hop acknowledgments with the former
+child destination. In the 13 cases with peer receipt, the original
+request made it through but its reply did not reach simulated Ethernet.
+The trace does not identify the downstream discard point.
+
+Six other retries recovered despite the missing next hop at send time,
+three per size. The other 214 retries all had a next hop and recovered.
+The simulation knows the peer's current locator independently of A's
+cache. A physical host cannot assume that knowledge. Record the route
+snapshot, first-hop result and peer receipt separately on the bench.
+
 ### A second leader loss after withdrawal
 
 The [second isolation test](tests/manager_second.py) continues the

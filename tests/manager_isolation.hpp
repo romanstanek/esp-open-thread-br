@@ -102,6 +102,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         echo.cutUs = Core::Get().GetNowMicro64();
         const unsigned first = weight_wire_length_for(1);
         const bool mixed = first != weight_wire_length_for(2);
+        if (mixed && getenv("OPENBR_WITHDRAW_TX")) WeightIngress::originUs = echo.cutUs;
         handoff.adaptive = !strcmp(transit, "stop-adaptive");
         VerifyOrQuit(!handoff.adaptive || mixed);
         if (mixed) printf("withdraw_payload bytes=%s\n", first == 48 ? "small-first" : "large-first");

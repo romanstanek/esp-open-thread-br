@@ -2,6 +2,7 @@
 # Opt-in, radio-only Nexus comparison. All generated sources stay in the build tree.
 set -euo pipefail
 unset OPENBR_WEIGHT_PAYLOAD
+unset OPENBR_WITHDRAW_TX
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
 build="$PWD/build-ot-weight-recovery"
@@ -115,6 +116,7 @@ python3 tests/manager_retry.py "$build"
 python3 tests/manager_withdraw.py "$build"
 python3 tests/withdraw_payload.py "$build"
 python3 tests/withdraw_payload.py "$build" --mixed
+python3 tests/withdraw_tx.py "$build" 100
 python3 tests/manager_second.py "$build"
 python3 tests/manager_silence.py "$build"
 python3 tests/manager_contact_test.py

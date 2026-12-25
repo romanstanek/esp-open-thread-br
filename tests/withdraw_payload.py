@@ -24,6 +24,7 @@ def run_mode(build, seed, size, mode):
     log = build / "withdraw-payload" / f"{size}-{seed}-{mode}.log"
     env = dict(os.environ, OT_NEXUS_SEED=str(seed))
     env.pop("OPENBR_WEIGHT_PAYLOAD", None)
+    env.pop("OPENBR_WITHDRAW_TX", None)
     if size:
         env["OPENBR_WEIGHT_PAYLOAD"] = str(size)
     with log.open("w") as out:

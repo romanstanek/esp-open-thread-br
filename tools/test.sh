@@ -244,6 +244,7 @@ grep -F 'PASS  automatic BTMF' build-host/btmf-worker.log
 grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
 tools/test-routing.sh
 python3 tests/withdraw_payload_test.py
+python3 tests/withdraw_tx_events_test.py
 tools/test-return-path.sh
 python3 tests/srp_trace.py
 python3 tests/split_thread.py
