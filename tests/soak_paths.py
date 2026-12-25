@@ -118,6 +118,24 @@ class Paths(unittest.TestCase):
             bounds = summarize(traces, 2)["split_pairs_total"]
             self.assertEqual(set(range(bounds["min"], bounds["max"] + 1, 2)), splits)
 
+    def test_unanswered_requests(self):
+        possible = {}
+        for requests in product("mp", repeat=4):
+            for replies in product("mp-", repeat=4):
+                if "-" not in replies:
+                    continue
+                key = requests.count("m"), replies.count("m"), replies.count("p")
+                splits = sum(x != y and y != "-" for x, y in zip(requests, replies))
+                possible.setdefault(key, set()).add(splits)
+        for (r, m, p), splits in possible.items():
+            traces = dict(mp10=[[r, m, 0]], p4=[[4-r, p, 0]])
+            result = summarize(traces, 2, missing=4-m-p)
+            self.assertEqual(result["split_pairs_total"], dict(min=min(splits), max=max(splits)))
+            self.assertEqual(result["incomplete_intervals"], 1)
+            for wrong in (0, 5-m-p):
+                with self.assertRaises(ValueError):
+                    summarize(traces, 2, missing=wrong)
+
     def test_usb_timing_replay(self):
         from soak_usb import FORMAT
         with tempfile.TemporaryDirectory() as tmp:

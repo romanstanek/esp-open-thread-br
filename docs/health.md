@@ -2574,6 +2574,29 @@ under `mixed`. A five-minute interval contributes ten attempts per
 destination. The table cannot identify which leg of an echo failed
 or demonstrate that forwarding caused a timeout.
 
+For a completed failed 48-hour capture with verified wired losses run
+
+```sh
+python3 tools/soak_paths.py soak "$RUN" --closed-loss --diagnose-wired
+```
+
+The command checks the full collector timeline and requires the wired
+reply deficit in the same interval as the lost probe. It reports
+`passed=false` and preserves health issues. Exit zero means the
+diagnostic ran. Never use it to authorize a seven-day run.
+The lower bound counts replies that exceed requests on their gateway.
+The upper bound matches as many replies as possible to requests on the
+opposite gateway. Neither bound assigns an unanswered request a path
+back. Intervals with missing replies are counted separately.
+
+In the 23–25 December run MP10 counted all 23,040 requests and 23,039
+replies. P4 counted neither. The bounds were both zero split pairs,
+including the interval with one missing reply. The other 575 intervals
+had complete same-gateway counts. In the earlier interrupted run both
+bounds were 4,640 split pairs across the 116 complete intervals. These
+counts assume isolated probe traffic. They cannot identify a particular
+packet or establish the point of loss.
+
 Use `--followed-by` to verify a handoff between completed runs.
 Both stages must pass against the same four ELFs. The seven-day run
 must start after or at completion of the 48-hour run. The last and
