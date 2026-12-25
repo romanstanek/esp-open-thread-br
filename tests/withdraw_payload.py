@@ -14,6 +14,10 @@ from manager_withdraw import DELAYS as LATE_DELAYS
 DELAYS = {"stop-retry-250": 250, "stop-retry-500": 500, **LATE_DELAYS}
 MODES = ("stop-now", *DELAYS)
 SIZES = (0, 1232)
+MIXED_MODES = ("stop-now", "stop-retry-500", "stop-retry-900", "stop-adaptive")
+MIXED_SIZES = ("small-first", "large-first")
+SIZE_COUNTERS = ("attempts", "retries", "primary_missing", "first_on_time", "first_late",
+                 "first_missing", "rescued", "both_at_peer", "both_replied")
 
 
 def run_mode(build, seed, size, mode):
@@ -36,7 +40,7 @@ def prefix(trace, cutoff):
     # A send observes callbacks already processed at the same tick.
     _, _, requests, replies, _ = trace[2]
     blocked = [(rid, ms) for rid, ms in trace[1]["blocked"] if ms <= cutoff]
-    return trace[0], trace[1]["commit"], blocked, [
+    return trace[0], trace[1]["commit"], trace[1]["payload"], blocked, [
         (row, p.peer if p.peer <= cutoff else -1,
          (p.arrival, p.via) if 0 < p.arrival <= cutoff else None)
         for row, p in zip(requests[:cutoff//1000 + 1], replies)]
@@ -52,9 +56,12 @@ def check(log, size, mode, control=None):
     def rows(*prefixes):
         return [line for line in lines if line.startswith(prefixes)]
 
+    mixed = size in MIXED_SIZES
+    require((mixed or size in SIZES) and mode in (MIXED_MODES if mixed else MODES))
     require(rows("withdraw_payload") == [f"withdraw_payload bytes={size}"])
     trace = parse(log, True, lines=lines)
     _, stats, (promotion, _, requests, replies, mappings) = trace
+    stats["payload"] = size
     # The legacy transit lines truncate the Nexus clock. An arrival
     # at 250.560 ms did not precede a retry at 250.000 ms.
     phases = rows("withdraw_phase")
@@ -91,16 +98,35 @@ def check(log, size, mode, control=None):
 
     # manager_retry.check also assumes identical primary losses after the
     # intervention. Here each arm schedules repeats from its own arrivals.
-    delay = DELAYS.get(mode)
-    expected = [i for i in range(commit, END) if delay and
-                (not replies[i].arrival or replies[i].arrival > i*1000 + delay)]
-    require(rows("retry ") == ([f"retry delay_ms={delay} attempts={len(expected)}"] if delay else []))
+    # Index zero is primary ID 1. A retry always inherits its parent's
+    # payload, independent of parity in the separate retry ID space.
+    sizes = [SIZES[(i + (size == "large-first")) % 2] if mixed else size for i in range(END)]
+    delay = 0 if mode == "stop-adaptive" else DELAYS.get(mode)
+    schedule = {}
+    if delay is not None:
+        for i in range(commit, END):
+            sent = i*1000 + (delay or (500 if sizes[i] else 900))
+            if not replies[i].arrival or replies[i].arrival > sent:
+                schedule[i] = sent
+    expected = list(schedule)
+    summary = [] if delay is None else [f"retry delay_ms={delay} attempts={len(expected)}"]
+    require(rows("retry ") == summary)
+    frames = []
+    if mixed:
+        next_id = END + 1
+        for i, request in enumerate(requests):
+            if "admit=1" in request:
+                frames.append(f"withdraw_frame id={i+1} bytes={sizes[i]}")
+            if i in schedule:
+                frames.append(f"withdraw_frame id={next_id} bytes={sizes[i]}")
+                next_id += 1
+    require(rows("withdraw_frame") == frames)
     repeats, sends, routes = rows("repeat "), rows("resend "), rows("retry_route ")
     require(len(repeats) == len(sends) == len(routes) == len(expected) <= 15)
     extra = {}
     for j, i in enumerate(expected):
         rid = END + j + 1
-        sent = i*1000 + delay
+        sent = schedule[i]
         require(re.fullmatch(rf"resend id={rid} ms={sent} ingress=A a=-?\d+ b=-?\d+", sends[j]))
         if sent < promotion:
             route = re.fullmatch(rf"retry_route id={rid} child=(\d+) survivor=(\d+)", routes[j])
@@ -133,13 +159,16 @@ def check(log, size, mode, control=None):
         require(not arrival and 0 <= peer <= ms)
         blocked.add(rid)
         stats["blocked"].append((rid, ms))
-    if delay:
-        cutoff = expected[0]*1000 + delay if expected else END*1000
+    if delay is not None:
+        cutoff = schedule[expected[0]] if expected else END*1000
         require(control is not None and prefix(trace, cutoff) == prefix(control, cutoff))
 
-    counts = Counter(attempts=END-commit, retries=len(extra), witness_b=int(via == "B"))
+    by_size = {n: Counter() for n in SIZES}
     elapsed = []
     for i in range(commit, END):
+        counts = by_size[sizes[i]]
+        counts["attempts"] += 1
+        counts["retries"] += i in extra
         original = replies[i]
         repeat, peer = extra.get(i, (0, -1))
         deadline = (i+1)*1000
@@ -159,7 +188,7 @@ def check(log, size, mode, control=None):
         counts["both_at_peer"] += both
         counts["both_by_deadline"] += both and max(original.peer, peer) <= deadline
         counts["retry_unneeded"] += i in extra and 0 < original.arrival <= deadline
-        counts["before_promotion"] += i in extra and i*1000 + delay < promotion
+        counts["before_promotion"] += i in extra and schedule[i] < promotion
         counts["both_replied"] += bool(original.arrival and repeat)
         # A retry can change routing for the following primary. Compare
         # original IDs alone, without crediting a retry as an original.
@@ -172,13 +201,18 @@ def check(log, size, mode, control=None):
                 counts["changed_after_retry"] += i - 1 in extra
         if repeat:
             elapsed.append(repeat - i*1000)
-    return trace, counts, elapsed
+    totals = Counter(witness_b=int(via == "B"))
+    for n, counts in by_size.items():
+        totals.update(counts)
+        if mixed:
+            totals.update({f"size_{n}_{key}": counts[key] for key in SIZE_COUNTERS})
+    return trace, totals, elapsed
 
 
 def trial(build, seed, size):
     control = None
     result = []
-    for mode in MODES:
+    for mode in (MIXED_MODES if size in MIXED_SIZES else MODES):
         trace, counts, elapsed = check(run_mode(build, seed, size, mode), size, mode, control)
         if control is None:
             control = trace
@@ -186,12 +220,25 @@ def trial(build, seed, size):
     return result
 
 
-def main(build, count, first=1):
+def compare_deadlines(trials):
+    """Compare the number of missed deadlines within each matched seed."""
+    for index, mode in enumerate(MIXED_MODES[:-1]):
+        changes = Counter()
+        for trial_rows in trials:
+            fixed, adaptive = trial_rows[index][0], trial_rows[-1][0]
+            if fixed["attempts"] != adaptive["attempts"]:
+                raise RuntimeError("different post-commit windows in matched trial")
+            gain = adaptive["first_on_time"] - fixed["first_on_time"]
+            changes["fewer" if gain > 0 else "more" if gain < 0 else "equal"] += 1
+        yield mode, changes
+
+
+def main(build, count, first=1, mixed=False):
     (build / "withdraw-payload").mkdir(exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for size in SIZES:
+        for size in (MIXED_SIZES if mixed else SIZES):
             trials = list(pool.map(lambda seed: trial(build, seed, size), range(first, first+count)))
-            for mode, group in zip(MODES, zip(*trials)):
+            for mode, group in zip(MIXED_MODES if mixed else MODES, zip(*trials)):
                 totals = sum((row for row, _ in group), Counter())
                 times = [ms for _, values in group for ms in values]
                 print(f"bytes={size} mode={mode} seeds={count} first_seed={first}",
@@ -204,7 +251,18 @@ def main(build, count, first=1):
                                                       "primary_gained", "primary_lost",
                                                       "changed_after_retry")),
                       "retry_elapsed_ms=" + spread(times), flush=True)
-    print(f"PASS  {count} seeds per payload, withdrawal with no retry and 250/500/750/900 ms retries")
+                if mixed:
+                    for n in SIZES:
+                        print(f"order={size} mode={mode} bytes={n}",
+                              *(f"{k}={totals[f'size_{n}_{k}']}" for k in SIZE_COUNTERS), flush=True)
+            if mixed:
+                for mode, changes in compare_deadlines(trials):
+                    print(f"order={size} adaptive_deadline_misses_vs={mode}",
+                          *(f"{key}={changes[key]}" for key in ("fewer", "equal", "more")))
+    if mixed:
+        print(f"PASS  {count} seeds per alternating order, withdrawal with no retry, 500/900 ms and adaptive retries")
+    else:
+        print(f"PASS  {count} seeds per payload, withdrawal with no retry and 250/500/750/900 ms retries")
 
 
 if __name__ == "__main__":
@@ -212,7 +270,9 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("count", nargs="?", type=int, default=100)
     parser.add_argument("--first-seed", type=int, default=1)
+    parser.add_argument("--mixed", action="store_true",
+                        help="alternate 0 and 1232 byte payloads and compare fixed and size-dependent retries")
     args = parser.parse_args()
     if args.count < 1 or args.first_seed < 1 or args.first_seed + args.count > 2**32:
         parser.error("expected a nonempty range of positive uint32 seeds")
-    main(args.build.resolve(), args.count, args.first_seed)
+    main(args.build.resolve(), args.count, args.first_seed, args.mixed)

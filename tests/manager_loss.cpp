@@ -221,7 +221,7 @@ struct Echo
                          !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
                          echo.Expected(id) && !echo.arrived[id]);
 #ifdef OPENBR_WEIGHT_WIRE
-            VerifyOrQuit(length == weight_wire_length() && !echo.blocked[id]);
+            VerifyOrQuit(length == weight_wire_length_for(id) && !echo.blocked[id]);
             if (gateway == 'B' && echo.stoppedB)
             {
                 VerifyOrQuit(echo.peerAt[id]);
@@ -340,6 +340,7 @@ int main(int argc, char **argv)
                          !strcmp(transit, "leader-local-grace-135") || !strcmp(transit, "leader-local-grace-150") ||
                          !strcmp(transit, "leader-watch-0") || !strcmp(transit, "leader-local-0") ||
                          !strcmp(transit, "leader-plain") || !strcmp(transit, "leader-reattach") ||
+                         !strcmp(transit, "stop-adaptive") ||
                          !strcmp(transit, "stop-retry-250") || !strcmp(transit, "stop-retry-500") ||
                          !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
             continue;

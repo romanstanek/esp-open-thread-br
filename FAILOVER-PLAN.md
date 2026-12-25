@@ -3805,6 +3805,45 @@ recovered 37/37 and the 500 ms delay recovered 31/37. On the bench,
 compare 500 and 900 ms with both packet sizes before changing any
 policy. These independent streams do not test mixed packet sizes.
 
+#### Alternating packet sizes during withdrawal
+
+Run the same immediate withdrawal with alternating 48-byte and
+1,280-byte IPv6 requests at 1 Hz. Start once with each size. The
+simulated host chooses the delay at send time, using only packet
+length. It waits 900 ms for a small request and 500 ms for a full-size
+one, then sends at most one fresh ID of the original size. The replay
+checks the frame lengths in transmission order, including when a
+retry ID has opposite parity to its parent. Compare with no retry
+and each fixed delay on the same seed, timer profile and starting order.
+
+```sh
+for build in build-ot-weight-recovery-board build-ot-weight-recovery
+do
+    python3 tests/withdraw_payload.py "$build" 200 --mixed
+    python3 tests/withdraw_payload.py "$build" 100 --mixed --first-seed 201
+done
+```
+
+The table counts one-second deadlines missed after commit. Either
+the original or its retry can meet the deadline. Each column uses
+the same number of original requests within each block.
+
+| Seeds | Requests per policy | No retry | Fixed 500 ms | Fixed 900 ms | By size |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1–200 | 118,416 | 186 | 57 | 71 | 36 |
+| 201–300 | 59,575 | 117 | 42 | 42 | 21 |
+
+Across both blocks, the size-dependent policy met 220 deadlines
+through a retry and gained another 26 on the next original after a
+retry. The peer never received both IDs for the same request. All
+57 remaining misses were full-size requests. Of 1,200 matched cases,
+42 had fewer misses than fixed 500 ms and 56 had fewer than fixed
+900 ms. The remaining cases tied each respective control.
+
+These Nexus runs use simulated Ethernet and radio. The result suggests
+a mixed-size bench comparison. It does not establish a forwarding
+policy for arbitrary UDP traffic or Matter commands.
+
 ### A second leader loss after withdrawal
 
 The [second isolation test](tests/manager_second.py) continues the

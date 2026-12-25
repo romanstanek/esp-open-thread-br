@@ -28,6 +28,8 @@ managers=(openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr
 cmake --build "$build" --target openbr-wire-checks "${targets[@]}" "${managers[@]}" openbr-manager-wire-contact
 "$build/openbr-wire-checks"
 OPENBR_WEIGHT_PAYLOAD=1232 "$build/openbr-wire-checks"
+OPENBR_WEIGHT_PAYLOAD=small-first "$build/openbr-wire-checks"
+OPENBR_WEIGHT_PAYLOAD=large-first "$build/openbr-wire-checks"
 
 # The existing return-path controls use Nexus's deterministic default seed.
 unset OT_NEXUS_SEED
@@ -112,6 +114,7 @@ python3 tests/manager_return.py "$build"
 python3 tests/manager_retry.py "$build"
 python3 tests/manager_withdraw.py "$build"
 python3 tests/withdraw_payload.py "$build"
+python3 tests/withdraw_payload.py "$build" --mixed
 python3 tests/manager_second.py "$build"
 python3 tests/manager_silence.py "$build"
 python3 tests/manager_contact_test.py

@@ -45,7 +45,11 @@ struct WeightIngress
         otMessageSettings settings{true, OT_MESSAGE_PRIORITY_NORMAL};
         auto *message = otIp6NewMessage(instance, &settings);
         VerifyOrQuit(message);
-        SuccessOrQuit(otMessageAppend(message, frame, weight_wire_length()));
+        const unsigned length = 40u + frame[4] * 256u + frame[5];
+        VerifyOrQuit(length == weight_wire_length_for(id));
+        if (weight_wire_length_for(1) != weight_wire_length_for(2))
+            printf("withdraw_frame id=%u bytes=%u\n", id, length - 48);
+        SuccessOrQuit(otMessageAppend(message, frame, length));
         SuccessOrQuit(otIp6Send(instance, message));
     }
 

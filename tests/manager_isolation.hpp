@@ -100,7 +100,12 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     if (handoff.stop && !second)
     {
         echo.cutUs = Core::Get().GetNowMicro64();
-        printf("withdraw_payload bytes=%u\n", weight_wire_length() - 48);
+        const unsigned first = weight_wire_length_for(1);
+        const bool mixed = first != weight_wire_length_for(2);
+        handoff.adaptive = !strcmp(transit, "stop-adaptive");
+        VerifyOrQuit(!handoff.adaptive || mixed);
+        if (mixed) printf("withdraw_payload bytes=%s\n", first == 48 ? "small-first" : "large-first");
+        else printf("withdraw_payload bytes=%u\n", first - 48);
         printf("withdraw_phase us=%u\n", unsigned(echo.cutUs % 1000));
     }
     if (transit && !strcmp(transit, "stop-retry")) handoff.delay = 750;

@@ -166,6 +166,13 @@ profile, 500 ms again worked best for full-size probes and 900 ms
 for small probes. These are simulated host echo timings. Physical
 verification remains open.
 
+[Alternating packet sizes](FAILOVER-PLAN.md#alternating-packet-sizes-during-withdrawal)
+in 4,800 Nexus runs left 57 missed deadlines with a size-dependent
+host retry, compared with 99 at a fixed 500 ms and 113 at 900 ms.
+Each policy covered 177,991 post-withdrawal requests. All remaining
+misses with the size-dependent timer were full-size packets. Bench
+verification of mixed traffic is still open.
+
 During a [second simulated leader loss](FAILOVER-PLAN.md#a-second-leader-loss-after-withdrawal),
 the election hold reduced misses during 150 seconds of isolation from
 1,465 to 17 across 100 board-timer runs. Reunion produced another
@@ -264,10 +271,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 42 hours 25 minutes the four boards had 510 samples
-with no reported health issues. All 20,360 wired replies arrived through
-MP10, including three that took at least one second. Of 10,180 mesh
-probes, 10,179 returned. In round 2762 the P4 CLI
+zero-loss check. At 42 hours 40 minutes the four boards had 513 samples
+with no reported health issues. All 20,480 wired replies arrived through
+MP10, including three that took at least one second. Of 10,240 mesh
+probes, 10,239 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

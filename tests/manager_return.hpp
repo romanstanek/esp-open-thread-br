@@ -12,6 +12,7 @@ struct ManagerReturn
     unsigned baseline[3]{};
     char ingress[301]{};
     unsigned delay = 0, parent[16]{};
+    bool adaptive = false;
     bool survivor = false;
     const char *stop = nullptr;
     unsigned rxBefore = 0;
@@ -69,6 +70,7 @@ struct ManagerReturn
         VerifyOrQuit(installed && qualified && echo.extra < 15 && ms == (original - 1) * 1000 + delay);
         const unsigned id = Echo::kRegular + ++echo.extra;
         parent[echo.extra] = original;
+        weight_wire_repeat(id, original);
         // Observe the route only after the host's decision to resend.
         auto target = otThreadGetRloc16(&peer.GetInstance());
         if (peer.Get<Mle::Mle>().IsChild())
@@ -162,6 +164,9 @@ struct ManagerReturn
             baseline[2] = Retries(peer);
         }
         const unsigned id = ++echo.sent;
+        // The host knows the size at send time. Never consult peer
+        // state or a later reply to choose this request's deadline.
+        if (adaptive) delay = weight_wire_length_for(id) == 48 ? 900 : 500;
         if (peerUpgrade && ms - peerUpgrade < 3000)
             printf("mapping id=%u child=%u peer=%u a=%d b=%d\n", id, childLocator, otThreadGetRloc16(&peer.GetInstance()),
                    Locator(leader.ot, echo.dst), Locator(live.ot, echo.dst));
@@ -227,7 +232,7 @@ struct ManagerReturn
             }
             printf("radio_b restored rx=%u\n", rx);
         }
-        if (delay) printf("retry delay_ms=%u attempts=%u\n", delay, echo.extra);
+        if (delay) printf("retry delay_ms=%u attempts=%u\n", adaptive ? 0 : delay, echo.extra);
         for (unsigned i = 1; i <= echo.extra; ++i)
         {
             unsigned id = Echo::kRegular + i;

@@ -3,7 +3,7 @@ import unittest
 import re
 from unittest.mock import Mock
 
-from withdraw_payload import END, check
+from withdraw_payload import END, check, compare_deadlines
 
 
 def transcript(delay, primary, retry=None, *, following=20):
@@ -41,7 +41,7 @@ def transcript(delay, primary, retry=None, *, following=20):
     return "\n".join(lines)
 
 
-def replay(text, delay=0, control=None, *, change=None):
+def replay(text, delay=0, control=None, *, change=None, size=1232, mode=None):
     log = Mock()
     text += "\nwithdraw_phase us=0"
     for rid, arrival, peer in re.findall(r"^(?:transit|repeat) id=(\d+) .*?arrival_ms=(\d+) via=. peer_ms=(-?\d+)", text, re.M):
@@ -49,7 +49,89 @@ def replay(text, delay=0, control=None, *, change=None):
             if int(ms) > 0:
                 text += f"\nwithdraw_time id={rid} {field}_us={int(ms)*1000}"
     log.read_text.return_value = text if change is None else change(text)
-    return check(log, 1232, f"stop-retry-{delay}" if delay else "stop-now", control)
+    return check(log, size, mode or (f"stop-retry-{delay}" if delay else "stop-now"), control)
+
+
+def mixed(order, mode):
+    """Two consecutive losses. Both retries have opposite ID parity to their parent."""
+    odd, even = (0, 1232) if order == "small-first" else (1232, 0)
+    fixed = {"stop-now": 0, "stop-retry-500": 500, "stop-retry-900": 900}
+    delays = (fixed[mode],) * 2 if mode in fixed else ((900, 500) if not odd else (500, 900))
+    text = transcript(0, 0, following=0).replace("bytes=1232", f"bytes={order}").replace(
+        "prepare mode=stop-now", f"prepare mode={mode}")
+    lines = []
+    for line in text.splitlines():
+        lines.append(line)
+        if not line.startswith("return_probe "):
+            continue
+        rid = int(line.split()[1][3:])
+        size = odd if rid % 2 else even
+        lines.append(f"withdraw_frame id={rid} bytes={size}")
+        if mode == "stop-now" or rid not in (151, 152):
+            continue
+        extra = END + rid - 150
+        sent = (rid-1)*1000 + delays[rid-151]
+        lines.extend([f"retry_route id={extra} peer=3072 survivor=1024 link=1 hop=3072",
+                      f"resend id={extra} ms={sent} ingress=A a=3072 b=3072",
+                      f"withdraw_frame id={extra} bytes={size}",
+                      f"repeat id={extra} parent={rid} arrival_ms={sent+20} via=A peer_ms={sent+10}"])
+    if mode != "stop-now":
+        lines.append(f"retry delay_ms={fixed.get(mode, 0)} attempts=2")
+    return "\n".join(lines)
+
+
+class MixedRetry(unittest.TestCase):
+    def test_matched_deadlines(self):
+        def arm(on_time, attempts=3):
+            return dict(attempts=attempts, first_on_time=on_time), []
+
+        trial = [arm(1), arm(2), arm(3), arm(2)]
+        changes = dict(compare_deadlines([trial]))
+        self.assertEqual(changes["stop-now"], {"fewer": 1})
+        self.assertEqual(changes["stop-retry-500"], {"equal": 1})
+        self.assertEqual(changes["stop-retry-900"], {"more": 1})
+        with self.assertRaises(RuntimeError):
+            list(compare_deadlines([trial[:-1] + [arm(2, 4)]]))
+
+    def test_both_payload_orders(self):
+        for order, adaptive in (("small-first", [920, 520]), ("large-first", [520, 920])):
+            control, base, _ = replay(mixed(order, "stop-now"), size=order)
+            self.assertEqual(base["first_missing"], 2)
+            for mode, expected in (("stop-retry-500", [520, 520]), ("stop-retry-900", [920, 920]),
+                                   ("stop-adaptive", adaptive)):
+                with self.subTest(order=order, mode=mode):
+                    _, counts, times = replay(mixed(order, mode), control=control, size=order, mode=mode)
+                    self.assertEqual(times, expected)
+                    self.assertEqual(counts["rescued"], 2)
+                    self.assertEqual(counts["first_missing"], 0)
+                    for size in (0, 1232):
+                        attempts = 68 if (size == 0) == (order == "small-first") else 67
+                        self.assertEqual(counts[f"size_{size}_attempts"], attempts)
+                        self.assertEqual(counts[f"size_{size}_first_on_time"], attempts)
+                        self.assertEqual(counts[f"size_{size}_rescued"], 1)
+
+    def test_malformed_mixed_evidence(self):
+        order, mode = "small-first", "stop-adaptive"
+        control = replay(mixed(order, "stop-now"), size=order)[0]
+        text = mixed(order, mode)
+        other = replay(mixed("large-first", "stop-now"), size="large-first")[0]
+        with self.assertRaises(RuntimeError):
+            replay(text, control=other, size=order, mode=mode)
+        with self.assertRaises(RuntimeError):
+            replay(transcript(0, 20) + "\nwithdraw_frame id=1 bytes=1232")
+        frame = "withdraw_frame id=151 bytes=0"
+        for old, new in (("bytes=small-first", "bytes=large-first"),
+                         (frame, ""), (frame, frame + "\n" + frame), (frame, frame + "1"),
+                         ("withdraw_frame id=152 bytes=1232", "withdraw_frame id=152 bytes=0"),
+                         (f"withdraw_frame id={END+1} bytes=0", f"withdraw_frame id={END+1} bytes=1232"),
+                         (f"withdraw_frame id={END+2} bytes=1232", ""),
+                         ("ms=150900 ingress", "ms=150500 ingress"),
+                         ("ms=151500 ingress", "ms=151499 ingress"),
+                         ("delay_ms=0 attempts=2", "delay_ms=500 attempts=2")):
+            with self.subTest(change=old, replacement=new):
+                self.assertEqual(text.count(old), 1)
+                with self.assertRaises(RuntimeError):
+                    replay(text.replace(old, new), control=control, size=order, mode=mode)
 
 
 class EarlyRetry(unittest.TestCase):
