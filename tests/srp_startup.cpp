@@ -68,6 +68,7 @@ int main(int argc, char **argv)
         {"1197", 1197, 0}, {"1317", 1317, 0},
         {"1199", 1199, 400}, {"1200", 1200, 400}, {"1201", 1201, 400},
         {"3199", 1000, 399}, {"3200", 1000, 400}, {"3201", 1000, 401},
+        {"3266", 1167, 299}, // ReplacedEntries on 25 December, 66 ms past its retry check.
     };
     const Schedule *schedule = nullptr;
     Schedule measured{"measured", 0, 0};

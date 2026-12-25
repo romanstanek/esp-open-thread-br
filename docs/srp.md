@@ -198,7 +198,7 @@ measurements compare record names, types, TTLs and timing.
 
 ### Replay the exact send boundaries
 
-`tools/test-srp.sh` also runs twelve fresh `openbr-startup-boundary` processes.
+`tools/test-srp.sh` also runs thirteen fresh `openbr-startup-boundary` processes.
 Only this host target uses `-fno-access-control` to move the client's
 already armed send timer after its normal jitter draw. The response
 timeout still runs for 1,800 ms. Read the `controlled send=` lines in
@@ -214,17 +214,28 @@ was visible and the send one millisecond later was still pending.
 | First advertisement at 1,000 ms | 999, 1,000, 1,001, 1,091, 1,197, 1,317 |
 | First advertisement at 1,200 ms, earlier startup | 1,199, 1,200, 1,201 |
 | Retry at 3,200 ms after a first send at 1,000 ms | 3,199, 3,200, 3,201 |
+| Retry at 3,200 ms after a first send at 1,167 ms | 3,266 |
 
 The 1,091 ms case reproduced the 91 ms miss. On 24 December the upstream
 delayed callback test logged a 1,317 ms draw and failed the same check.
 Replaying that delay left the proxy idle at 1,000 ms and produced its
 first advertisement 317 ms later. Another run that day logged 1,197 ms.
 The controlled replay reproduced the 197 ms miss. The separate upstream
-rerun passed without changing its deadlines. All twelve simulated clients
+rerun passed without changing its deadlines. All thirteen simulated clients
 rejected both competing names, completed registration after the last
 callback and removed the service and keys. These runs establish recovery
 under controlled timing. The original failed trace ends at the assertion.
 The upstream suite keeps its original waits and can still fail independently.
+
+On 25 December the development host suite failed the upstream
+`TestSrpAdvProxyReplacedEntries` count check. Its first send took
+1,167 ms. After the 1,800 ms response timeout only 233 ms remained.
+The next jitter draw was 299 ms. The standalone `3266` case replayed
+both delays. It observed one advertisement at the 3,200 ms check
+and two at 3,266 ms. Both competing names were rejected and the
+service completed registration and removal. An independent rerun of
+the unchanged SRP suite and the remaining multicast tests passed.
+The trace of the original failure does not show what happened later.
 
 ### Check registration after the startup jitter expires
 
