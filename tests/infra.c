@@ -551,6 +551,10 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
     assert(locked);
     if (on && fail_enable) return OT_ERROR_FAILED;
     if (!on && fail_disable) return OT_ERROR_FAILED;
+#ifdef LAB_BTMF
+    // Match boards/first_ra.cmake before the manager's final withdrawal.
+    if (!on && state == OT_BORDER_ROUTING_STATE_RUNNING) lab_initial_ra_reset(ot);
+#endif
     if (!on && emit_ra && state == OT_BORDER_ROUTING_STATE_RUNNING && !skip_ra) {
         // The pinned Stop() sends a single multicast invalidation, then
         // disables the manager even if the platform rejected the send.
@@ -3542,9 +3546,14 @@ static void initial_ra_tests(void)
             assert(xQueueSend(rx, &item, 0));
         }
         assert(!initial_ra_ready() && rx->count == (queued ? queued : 1));
-        assert(!initial_ra_ready() && rx->count == (queued ? queued : 1));
+        if (queued) {
+            // Make room before a second evaluation, without sampling.
+            struct pending_nd item;
+            assert(xQueueReceive(rx, &item, 0) && item.session == 1 && !item.msg);
+        }
+        assert(!initial_ra_ready() && rx->count == (queued ? queued-1 : 1));
         step(now + 10);
-        for (unsigned j = 1; j < queued; ++j) {
+        for (unsigned j = 2; j < queued; ++j) {
             struct pending_nd item;
             assert(xQueueReceive(rx, &item, 0) && item.session == j + 1 && !item.msg);
         }
@@ -3616,6 +3625,19 @@ static void initial_ra_tests(void)
         assert(!initial_ra_ready());
         step(now + 500);
         assert(initial_ra_ready());
+        // Stop after the one-shot request, then qualify a new manager.
+        assert(initial_sample_requested);
+        infra_stop();
+        assert(!initial_sample_requested);
+        no_favored_link = true;
+        assert(infra_start(start) == OT_ERROR_NONE);
+        step(now + 1);
+        step(now + 3000);
+        assert(!initial_ra_ready() && !rx->count);
+        no_favored_link = false;
+        assert(!initial_ra_ready() && rx->count == 1);
+        step(now + 10);
+        assert(!rx->count && initial_ra_ready());
         initial_ra_output_tests();
         infra_stop();
         assert(!initial_ra_ready());

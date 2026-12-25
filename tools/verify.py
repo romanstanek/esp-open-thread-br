@@ -227,7 +227,7 @@ def verify_first_ra(build, database, nm, btmf):
     # hook. Neither belongs in firmware, including pre-gate images.
     test_units = {"test_first_ra.cpp", "stop_path.cpp"}
     sources = list(compilation_sources(database, test_units | {generated.name, "routing_manager.cpp"}))
-    if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_(?:fail|drop)\b", nm):
+    if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_(?:fail|drop|defer)\b", nm):
         raise SystemExit("Unexpected Nexus RA test code in firmware")
     hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
              for name in ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset")}

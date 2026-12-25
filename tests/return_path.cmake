@@ -56,11 +56,23 @@ function(openbr_return_path)
         file(READ "${policy}" code)
         string(REPLACE "namespace ot {" [=[extern "C" bool lab_test_ra_fail(otInstance *);
 extern "C" bool lab_test_ra_drop(otInstance *);
+extern "C" void lab_test_ra_defer(otInstance *, void *, void (*)(void *));
 
 namespace ot {]=] code "${code}")
         string(REPLACE "error = Get<InfraIf>().Send(packet,"
                        "error = lab_test_ra_fail(&GetInstance()) ? kErrorNoBufs : lab_test_ra_drop(&GetInstance()) ? kErrorNone : Get<InfraIf>().Send(packet,"
                        code "${code}")
+        # A simulation-only callback can ask the same manager to reevaluate
+        # after route installation. Keep its normal delayed retry as fallback.
+        string(REPLACE "!lab_initial_ra_ready(&GetInstance()))\n        {"
+               [=[!lab_initial_ra_ready(&GetInstance()))
+        {
+            lab_test_ra_defer(&GetInstance(), this, [](void *aContext) {
+                static_cast<RoutingManager *>(aContext)->ScheduleRoutingPolicyEvaluation(kImmediately);
+            });]=] code "${code}")
+        if(NOT code MATCHES "lab_test_ra_defer\\(&GetInstance")
+            message(FATAL_ERROR "Missing first advertisement retry hook")
+        endif()
         set(manager "${CMAKE_BINARY_DIR}/test_first_ra.cpp")
         file(CONFIGURE OUTPUT "${manager}" CONTENT "@code@" @ONLY)
         add_executable(openbr-stop-path "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/stop_path.cpp" "${manager}")

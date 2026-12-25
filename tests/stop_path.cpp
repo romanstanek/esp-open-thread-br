@@ -232,9 +232,24 @@ static struct {
     unsigned start, first, blocked, allowed;
     bool installed, inject, drop, checkOutput, onWire;
     unsigned failed, skipped;
+    bool sample;
+    unsigned due;
+    bool notify;
+    void *manager;
+    void (*retry)(void *);
 } initialRa;
 
-extern "C" void lab_initial_ra_reset(otInstance *) {}
+extern "C" void lab_initial_ra_reset(otInstance *ot)
+{
+    if (ot == initialRa.gateway) initialRa.retry = nullptr;
+}
+
+extern "C" void lab_test_ra_defer(otInstance *ot, void *manager, void (*retry)(void *))
+{
+    if (ot != initialRa.gateway || !initialRa.notify) return;
+    initialRa.manager = manager;
+    initialRa.retry = retry;
+}
 
 // Return enqueue success but omit the first local output. In the control
 // the manager can't distinguish this from a successful transmission.
@@ -266,6 +281,18 @@ extern "C" bool lab_initial_ra_ready(otInstance *ot)
     if (!initialRa.first) initialRa.first = elapsed;
     if (!initialRa.installed)
     {
+        if (initialRa.sample && !initialRa.due)
+        {
+            Ip6::Prefix link, omr;
+            otRoutePreference pref;
+            SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(ot, &link));
+            SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref));
+            if (link.GetLength() == 64 && omr.GetLength() == 64)
+            {
+                initialRa.due = elapsed + 10;
+                printf("gate_sample requested=%u due=%u\n", elapsed, initialRa.due);
+            }
+        }
         ++initialRa.blocked;
         if (initialRa.failed) ++initialRa.skipped;
     }

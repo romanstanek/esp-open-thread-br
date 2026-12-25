@@ -801,7 +801,7 @@ class VerifyBoardTests(unittest.TestCase):
                               {"file": "test_first_ra.cpp", "directory": str(build)}):
                     with self.subTest(extra=extra, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
                         check([source, extra], symbols, enabled)
-                for injected in ("lab_test_ra_fail", "lab_test_ra_drop"):
+                for injected in ("lab_test_ra_fail", "lab_test_ra_drop", "lab_test_ra_defer"):
                     for kind in ("T", "t", "D"):
                         with self.subTest(injected=injected, kind=kind, enabled=enabled), self.assertRaisesRegex(
                                 SystemExit, "Nexus RA"):

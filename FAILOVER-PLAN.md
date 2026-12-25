@@ -4617,6 +4617,44 @@ return path. Also measure time to first usable address and service
 publication. A later advertisement can improve the first probe while
 lengthening startup.
 
+### Rechecking a held advertisement after installation
+
+The 24 December [first RIO sweep](tests/first_rio.py) now runs 22
+cases per seed with the generated gate in Nexus. After A's 4.5 s
+outage, the first blocked policy evaluation with two favored /64s
+requests one worker sample. The earlier of the next periodic sample
+and the modeled 10 ms wake starts address validation. The model resumes
+500 ms sampling from that point and adds the stated validation delay.
+The test matches the pre-restart traffic, withdrawal, first policy
+attempt and request bytes for each of 100 seeds.
+
+With each validation delay the wake advanced installation in 98 seeds,
+saving up to 487 ms. OpenThread's policy retry often still determined
+the time of the first advertisement. A separate **simulation-only**
+callback requested an immediate policy evaluation after installation,
+keeping the original delayed retry and normal readiness check. It
+neither transmits a stored advertisement nor authorizes forwarding.
+
+| Validation delay | Earlier advertisements with wake vs periodic | Extra time saved by notification vs wake | Replies after notification |
+| --- | ---: | ---: | ---: |
+| None | 0/100 | 2,033–3,956 ms | 100/100 |
+| 1 s | 0/100 | 1,033–2,956 ms | 100/100 |
+| 12 s | 7/100 | 27–3,689 ms | 100/100 |
+
+In the 12 s case the wake alone saved up to 3,902 ms by completing
+validation before a scheduled retry. With notification, all 300 first
+advertisements occurred at installation time in the simulator. The
+host sent through A one millisecond later. Each reply returned through
+B. These trials do not demonstrate return through A, independent host
+route selection or hardware scheduling.
+
+Host tests separately freed a slot after a full-queue wake attempt,
+verified that a repeat evaluation left it free, then stopped and
+restarted the manager and checked that it could request a new sample.
+Firmware verification rejects the Nexus notification hook. Before
+considering a firmware change, test a stop, route replacement and
+failed dispatch between installation and the scheduled evaluation.
+
 ### Failure to enqueue the first advertisement
 
 On 24 December three more cases in `tests/first_rio.py build-ot-radio`

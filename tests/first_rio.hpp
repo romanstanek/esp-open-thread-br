@@ -49,9 +49,13 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     const bool drop = checkOutput || !strcmp(arm, "gate-drop");
     const bool inject = cancel || !strcmp(arm, "gate-lost") || !strcmp(arm, "gate-fail");
     const bool lose = drop || !strcmp(arm, "gate-lost");
-    const bool gated = inject || drop || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
-    const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad")) ? 1000 :
-                           (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow")) ? 12000 : 0;
+    const bool notify = !strncmp(arm, "gate-notify", 11);
+    const bool sample = notify || !strncmp(arm, "gate-wake", 9);
+    const char *validation = sample ? arm + (notify ? 11 : 9) : "";
+    if (sample) VerifyOrQuit(!*validation || !strcmp(validation, "-dad") || !strcmp(validation, "-slow"));
+    const bool gated = sample || inject || drop || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
+    const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad") || !strcmp(validation, "-dad")) ? 1000 :
+                           (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow") || !strcmp(validation, "-slow")) ? 12000 : 0;
     VerifyOrQuit(wait || alternate || delayed || wake || extra || gated || !strcmp(arm, "early"));
     auto &t = a.trial;
     auto *ot = &a.node.GetInstance();
@@ -72,6 +76,8 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     p.restart = start;
     if (gated)
     {
+        initialRa.notify = notify;
+        initialRa.sample = sample;
         initialRa.gateway = ot;
         initialRa.start = start;
         initialRa.inject = inject;
@@ -82,6 +88,7 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, true));
     const auto *counters = otIp6GetBorderRoutingCounters(ot);
     const unsigned failures = counters->mRaTxFailure, successes = counters->mRaTxSuccess;
+    unsigned nextPoll = 0;
     unsigned installed = 0, advertised = 0, qualified = 0, restored = 0;
     for (unsigned ms = 0; ms <= (inject || drop ? 46000 : 16000 + extra); ++ms)
     {
@@ -134,15 +141,17 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
         {
             advertised = t.mediumRio - start;
             VerifyOrQuit(counters->mRaTxFailure == failures + inject && counters->mRaTxSuccess == successes + 1 + drop);
-            // Packet tap records emission. Confirm multicast reached B on
-            // the same tick. The LAN node has no route-selection API.
-            VerifyOrQuit(ms == advertised && otIp6GetBorderRoutingCounters(&b.node.GetInstance())->mRaRx
-                         == p.beforeRx + 1);
+            // An installation-triggered evaluation can emit after this loop's
+            // advertisement check. Confirm B received the packet before probing.
+            VerifyOrQuit((ms == advertised || (notify && ms == advertised + 1)) &&
+                         otIp6GetBorderRoutingCounters(&b.node.GetInstance())->mRaRx == p.beforeRx + 1);
         }
-        // One modeled 100 Hz tick to process the wake, with no DAD
-        // delay. A regular poll can still install the route first.
-        if (!installed && (ms % 500 == 0 || (wake && advertised && ms == advertised + 10)))
+        // A blocked policy attempt can wake the worker before output.
+        // Resume periodic checks from the sample that started validation.
+        const bool due = sample && !qualified && initialRa.due && ms == initialRa.due;
+        if (!installed && (ms == nextPoll || due || (wake && advertised && ms == advertised + 10)))
         {
+            nextPoll = ms + 500;
             Ip6::Prefix link, omr;
             otRoutePreference pref;
             SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(ot, &link));
@@ -150,13 +159,24 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             if (link.GetLength() && omr.GetLength())
             {
                 VerifyOrQuit(ms && link.GetLength() == 64 && t.host.MatchesPrefix(link) && t.omr == omr);
-                if (!qualified) qualified = ms;
+                if (!qualified)
+                {
+                    qualified = ms;
+                    if (sample) printf("gate_prefix ms=%u\n", ms);
+                }
                 // Model tentative address time separately from polling.
                 if (ms >= qualified + extra)
                 {
                     a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
                     installed = ms;
                     if (gated) initialRa.installed = true;
+                    if (notify)
+                    {
+                        VerifyOrQuit(initialRa.retry && initialRa.manager && !t.mediumRio);
+                        initialRa.retry(initialRa.manager);
+                        initialRa.retry = nullptr;
+                        printf("gate_notify ms=%u\n", ms);
+                    }
                 }
             }
         }

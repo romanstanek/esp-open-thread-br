@@ -124,7 +124,10 @@ was ready. This remains a simulation-only experiment.
 [Sampling after prefix selection](FAILOVER-PLAN.md#sampling-favored-prefixes-after-a-second-loss)
 recovered a net 169 replies across 800 simulated comparisons with B
 passive. All four Backbone TMF profiles now build with a worker wake
-while the first advertisement is held. Physical timing remains open.
+while the first advertisement is held. In [gated restart simulations](FAILOVER-PLAN.md#rechecking-a-held-advertisement-after-installation)
+the wake advanced installation in 98 of 100 seeds per validation delay.
+A separate simulation requested policy reevaluation after installation
+and advanced all 300 first advertisements. Physical timing remains open.
 
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.

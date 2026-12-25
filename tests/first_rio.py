@@ -120,7 +120,20 @@ def run(binary, seed, arm):
     else:
         assert not gates
     periodic = restart + (attempt - restart + 499999) // 500000 * 500000
-    qualified = min(periodic, attempt + 10000) if arm.startswith("wake-") else periodic
+    notify = arm.startswith("gate-notify")
+    notifications = [line for line in lines if line.startswith("gate_notify ")]
+    assert notifications == ([f"gate_notify ms={result['installed']}"] if notify else [])
+    sample = notify or arm.startswith("gate-wake")
+    qualified = min(periodic, attempt + 10000) if sample or arm.startswith("wake-") else periodic
+    requests = [line for line in lines if line.startswith("gate_sample ")]
+    prefixes = [line for line in lines if line.startswith("gate_prefix ")]
+    if sample:
+        ms = (attempt - restart) // 1000
+        assert requests == [f"gate_sample requested={ms} due={ms+10}"]
+        assert prefixes == [f"gate_prefix ms={(qualified-restart)//1000}"]
+        assert not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
+    else:
+        assert not requests and not prefixes
     extra = 1000000 if arm.endswith("dad") else 12000000 if arm.endswith("slow") else 0
     assert install == qualified + extra
     assert time == restart + int(result["sent"]) * 1000
@@ -148,7 +161,8 @@ def paired(binary, seed):
     try:
         arms = ("early", "delayed", "installed", "survivor", "wake-early", "wake-delayed",
                 "dad", "slow", "gate", "gate-dad", "gate-slow", "gate-fail", "gate-lost", "gate-cancel",
-                "gate-drop", "gate-confirm")
+                "gate-drop", "gate-confirm", "gate-wake", "gate-wake-dad", "gate-wake-slow",
+                "gate-notify", "gate-notify-dad", "gate-notify-slow")
         runs = {arm: run(binary, seed, arm) for arm in arms}
         early = runs["early"]
         for case in runs.values():
@@ -160,6 +174,17 @@ def paired(binary, seed):
         assert not runs["dad"].received and not runs["slow"].received
         for control, gate in (("early", "gate"), ("dad", "gate-dad"), ("slow", "gate-slow")):
             assert runs[gate].received and runs[gate].install == runs[control].install
+        for suffix in ("", "-dad", "-slow"):
+            periodic, sample = runs["gate"+suffix], runs["gate-wake"+suffix]
+            notify = runs["gate-notify"+suffix]
+            assert notify.received and notify.install == sample.install
+            assert notify.first == notify.install and notify.blocked == sample.blocked
+            assert sample.received and sample.install <= periodic.install
+            assert sample.first <= periodic.first and sample.blocked <= periodic.blocked
+            if sample.blocked == periodic.blocked:
+                assert sample.first == periodic.first
+            else:
+                assert sample.install <= sample.first < periodic.install
         assert runs["gate-slow"].blocked > 1
         for arm in ("gate-fail", "gate-lost", "gate-cancel", "gate-drop", "gate-confirm"):
             case = runs[arm]
@@ -191,6 +216,15 @@ if __name__ == "__main__":
         skipped = [case.skipped for case in cases]
         print(f"PASS  {arm} across {len(runs)} seeds received={totals[arm]} skipped={min(skipped)}..{max(skipped)} "
               f"after_ready_ms={min(waits)}..{max(waits)}")
+    for suffix in ("", "-dad", "-slow"):
+        pairs = [(row["gate"+suffix], row["gate-wake"+suffix]) for row in runs]
+        for field in ("install", "first"):
+            gains = [(getattr(a, field)-getattr(b, field)) // 1000 for a, b in pairs]
+            print(f"gate-wake{suffix} {field} earlier={sum(g > 0 for g in gains)} "
+                  f"saved_ms={min(gains)}..{max(gains)} total_ms={sum(gains)}")
+        delays = [(row["gate-wake"+suffix].first-row["gate-notify"+suffix].first)//1000 for row in runs]
+        print(f"PASS  gate-notify{suffix} replies={totals['gate-notify'+suffix]} "
+              f"saved_ms={min(delays)}..{max(delays)} total_ms={sum(delays)}")
     print(f"PASS  gate-cancel across {len(runs)} seeds withdrawal_only=6000ms survivor={totals['gate-cancel']}")
     for arm in ("gate-drop", "gate-confirm"):
         cases = [row[arm] for row in runs]
