@@ -18,6 +18,7 @@ jobs:
           sparse-checkout: |
             components/app_update
             components/bootloader_support
+            components/openthread/src
           persist-credentials: false
       - uses: actions/checkout@v4
         with:

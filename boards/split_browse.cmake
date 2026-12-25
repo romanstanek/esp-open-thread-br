@@ -89,8 +89,12 @@ function(openbr_split_mdns source output)
         string(REPLACE "${record}.IsPresent()" "${record}.IsPresent() && !${record}.ShouldExpire(now)" live "${start}")
         _openbr_replace(code "${signature}${start}" "${signature}    const TimeMilli now = TimerMilli::GetNow();\n${live}" "${kind}Cache::${method}")
         set(callback "${indent}aCallback.Invoke(GetInstance(), result);")
-        _openbr_replace(code "${convert}\n${callback}"
-            "${convert}\n${indent}result.mTtl = Max<uint32_t>(1, ${record}.GetRemainingTtl(now));\n${callback}" "${kind}Cache TTL update")
+        # SrvCache and TxtCache share the same ConvertTo/Invoke sequence, so
+        # the Srv iteration updates both occurrences in a single pass.
+        if(NOT kind STREQUAL "Txt")
+            _openbr_replace(code "${convert}\n${callback}"
+                "${convert}\n${indent}result.mTtl = Max<uint32_t>(1, ${record}.GetRemainingTtl(now));\n${callback}" "${kind}Cache TTL update")
+        endif()
     endforeach()
 
     # Address results can mix records learned at different times. Use one
