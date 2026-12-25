@@ -307,8 +307,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 40 minutes, 549 health samples covered
-21,919 of 21,920 wired replies and 10,959 of 10,960 mesh replies.
+zero-loss check. After 45 hours 45 minutes, 550 health samples covered
+21,959 of 21,960 wired replies and 10,979 of 10,980 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -1056,6 +1056,26 @@ the measured update time unchanged. Tied and later copies failed.
 Median first update visibility rose from 263.5 ms to 15,070.5 ms when
 all three unsolicited announcements were omitted. These are simulated
 capture times. Physical publication, renewal and expiry remain open.
+
+### Cable recovery timing on 25 December
+
+On retained `b42886d`, 48 synthetic cable trials covered every ordered
+gateway pair, both payload sizes and symmetric and asymmetric returns.
+Replaying each with the first returning advertisement at 25.1, 26.5
+and 26.9 seconds gave 144 comparisons. Moving only the advertisement
+from 25.1 to 26.9 seconds moved both observed readiness intervals
+from after to before the advertisement without changing the number
+of restored round trips. In the untraced MP10/P4 fixture at 26.5
+seconds the route interval ended exactly at the advertisement and
+the manager interval extended 100 ms beyond it. Both orders were
+unresolved. See the [console replay procedure](FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles).
+
+The same retained builds passed 48 simulated planned handoffs with
+four restorations and 24 simulated leader cuts with automatic return.
+Counterexamples now rejected include a timeout during final route
+readback, restored roles contradicting the closing health samples and
+an ambiguous lifetime refresh at the last reply. Physical cable pulls
+and power cuts on this candidate remain open.
 
 ### Next physical evidence
 

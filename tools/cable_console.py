@@ -234,7 +234,18 @@ def check_traffic(polls, states, path, origin, probes, down, up, trace=None):
     return requests, replies, states[-1].denied - states[0].denied
 
 
+def recovery_window(last_off, first_on, fresh):
+    """Bound the observed transition relative to the first returning RIO."""
+    # Neither command reveals when its snapshot was taken. Expand both
+    # ends for console clock error. The advertisement uses the tap clock.
+    lower = last_off["start"][0] - CLOCK_ERROR - fresh
+    upper = first_on["end"][0] + CLOCK_ERROR - fresh
+    return dict(earliest_ns=lower, latest_ns=upper,
+                order="before_rio" if upper < 0 else "after_rio" if lower > 0 else "unresolved")
+
+
 def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, uncertainty, *,
+           fresh,
            identifier=None, size=None, require_return_trace=False):
     """Join both console histories to a verified continuous tap train."""
     candidate = selection(boards, builds, pin)
@@ -277,16 +288,16 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
         boot = polls[0]["reply"].splitlines()[0]
         states = [initial]
         inactive = []
-        restored = False
+        restored = None
         stopped = []
-        resumed = False
+        resumed = None
         for poll, manager in zip(polls[1:], managers[1:]):
             state = status(poll, candidate)
             require(poll["reply"].splitlines()[0] == boot, "boot restore record changed")
             if running(manager):
                 if stopped:
                     require(manager["end"][0] > up - margin, "premature manager return")
-                    resumed = True
+                    resumed = resumed or manager
             else:
                 require(i == 0 and not resumed and manager["end"][0] > down - margin, "unexpected manager stop")
                 stopped.append(manager)
@@ -299,12 +310,14 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
                 require(state.routes == initial.routes, "shared prefix changed")
                 if inactive:
                     require(poll["end"][0] > up - margin, "premature restoration")
-                    restored = True
+                    restored = restored or poll
             states.append(state)
         if i == 0:
             inside = [(p, m) for p, m in inactive if not running(m) and
                       down + margin < p["start"][0] and m["end"][0] < up - margin]
             require(restored and resumed and len(inside) >= 2, "missing route loss or restoration")
+            recovery = dict(routes=recovery_window(inactive[-1][0], restored, fresh),
+                            manager=recovery_window(stopped[-1], resumed, fresh))
             left, right = inside[0][1]["end"][0] + CLOCK_ERROR, inside[-1][0]["start"][0] - CLOCK_ERROR
             require(any(p["request"] == p["reply"] == "new" and p["rtt_ns"] < SECOND and
                         left < origin + p["sent_ns"] and origin + p["sent_ns"] + p["rtt_ns"] < right
@@ -336,7 +349,8 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
     require(sum(r["replies"] for r in result.values()) <= sum(r["requests"] for r in result.values()),
             "excess reply admissions")
     require(qualified_candidate(builds, pin) == candidate, "candidate changed during replay")
-    report = dict(candidate=candidate, pulled=boards[0], survivor=boards[1], preferences_unchanged=True, boards=result)
+    report = dict(candidate=candidate, pulled=boards[0], survivor=boards[1], preferences_unchanged=True,
+                  recovery_relative_to_rio=recovery, boards=result)
     if trace is not None:
         report["return_trace"] = trace
     return report

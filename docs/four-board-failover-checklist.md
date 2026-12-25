@@ -108,6 +108,9 @@ local evidence or print a plan. Physical steps require an attended bench.
   For a short traced run, arm only the survivor via `trace_return=True`
   and replay with `--require-return-trace`. Distinguish requests sent
   into a disconnected port from replies seen at the survivor.
+  Compare A's manager and route readiness intervals with its first
+  returning advertisement in `console.recovery_relative_to_rio`.
+  Keep overlapping intervals unresolved and investigate late readiness.
   Check whether A actually carried a full round trip after reconnect.
   Six replies via B alone establish continued service only.
 

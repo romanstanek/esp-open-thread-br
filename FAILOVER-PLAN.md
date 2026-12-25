@@ -501,6 +501,22 @@ packets waiting on neighbor resolution. Only the independent tap and
 host log establish delivery. Use `--require-return` separately when
 the test also requires a restored round trip via A.
 
+With both consoles, inspect `console.recovery_relative_to_rio` for A.
+The tap's first positive OMR advertisement after reconnect is time
+zero. For `routes` and `manager` separately, the bounds run from the
+start of the last inactive read to the end of the first active read,
+expanded by 100 ms on each side for console clock error. Negative
+offsets precede the advertisement. The order is `before_rio` or
+`after_rio` only when the entire interval lies on that side.
+Touching zero is `unresolved`. Investigate a gateway still reporting
+inactive routes after it advertises. These samples cannot establish
+the exact transition instant or rule out changes between reads.
+Check the separate round-trip evidence for delivery.
+
+When a route refresh shares the final reply timestamp and changes
+the expiry deadline, replay rejects the ambiguous remaining lifetime.
+This also applies to the power recovery checks.
+
 On 24 December, `tests/cable_console.py --fleet` replayed 48 synthetic
 trials per pinned fleet, covering all 12 ordered pairs, both payload
 sizes and symmetric and asymmetric replies. With `ba5f243`, requests
@@ -1633,7 +1649,11 @@ requires one additional request and reply per interval. At second 22
 verify all four route views and both host routes. Read back both
 `ot br routeprf` and `ot br rioprf` on each active gateway. Require
 low on the departing gateway and medium on the survivor. The four
-extra reads share the existing deadline at second 25. Stale low
+extra reads share the existing deadline at second 25. Check the
+primary train from sequence 18 through at least 21 and through the
+latest observed sequence if later. A new timeout, gap or RTT of one
+second or more during readback cancels withdrawal. No extra wait is
+required for a probe still in flight. Stale low
 Network Data alone can outlive a cleared override. A failed check
 cancels the withdrawal. Immediate
 trials keep their original single stream.
@@ -1777,7 +1797,9 @@ python3 /path/to/tools/handoff_rotation.py review immediate runner.txt session -
 After the last trial, record the observed topology as a list of four
 tuples containing label, Thread role and routing enabled flag. The
 last line is `restored True` only if the runner verified the return
-to MP10 and P4. Keep the separate post-restore ping and board captures.
+to MP10 and P4. With radio health evidence, the four recorded roles
+must agree with the closing samples, including the leader identity.
+Keep the separate post-restore ping and board captures.
 The transcript alone does not establish successful restoration.
 
 For example, use the following commands for the original peer order.

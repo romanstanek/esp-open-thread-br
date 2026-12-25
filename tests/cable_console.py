@@ -121,6 +121,14 @@ def matrix(root, pin):
                 report = replay(rows, root, pin, boards, data, require_return=not asymmetric,
                                 require_return_trace=traced)
                 console = report["console"]
+                for offset, order in ((25100, "after_rio"), (26900, "before_rio")):
+                    shifted = fixture(size, reverse=i % 2 == 1, asymmetric=asymmetric,
+                                      return_ra_ns=BASE + offset * MS)
+                    comparison = replay(rows, root, pin, boards, shifted, require_return=not asymmetric,
+                                        require_return_trace=traced)
+                    windows = comparison["console"]["recovery_relative_to_rio"]
+                    assert windows["manager"]["order"] == windows["routes"]["order"] == order, windows
+                    assert comparison["restored_round_trips"] == report["restored_round_trips"]
                 assert ("return_trace" in console) == traced
                 if traced:
                     trace = console["return_trace"]
@@ -161,6 +169,22 @@ class Continuity(unittest.TestCase):
 
     def check(self, lines):
         return replay(lines, self.root, self.pin, self.boards, self.data)
+
+    def test_returning_rio_and_console_clock_uncertainty(self):
+        # Same probes and console samples. Move only the returning RIO.
+        for offset, routes, manager in ((25299, "after_rio", "after_rio"),
+                                        (25300, "unresolved", "after_rio"),
+                                        (25400, "unresolved", "unresolved"),
+                                        (26500, "unresolved", "unresolved"),
+                                        (26600, "before_rio", "unresolved"),
+                                        (26601, "before_rio", "before_rio")):
+            with self.subTest(offset=offset):
+                self.data = fixture(return_ra_ns=BASE + offset * MS)
+                timing = self.check(self.rows)["console"]["recovery_relative_to_rio"]
+                for key, order, lower, upper in (("routes", routes, 25300, 26500),
+                                                 ("manager", manager, 25400, 26600)):
+                    self.assertEqual(timing[key], dict(order=order, earliest_ns=(lower-offset)*MS,
+                                                       latest_ns=(upper-offset)*MS))
 
     def test_private_cli(self):
         result = self.check(self.rows)

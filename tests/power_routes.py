@@ -12,6 +12,7 @@ fixture = run_path(str(Path(__file__).with_name("power_cut.py")))
 HOST, PEER, A, B, MACS, BASE, S, MS, CUT, trial, pcap = (
     fixture[k] for k in ("HOST", "PEER", "A", "B", "MACS", "BASE", "S", "MS", "CUT", "trial", "pcap"))
 from power_routes import verify_routes
+from return_routes import verify_routes as verify_return
 
 RA, RB = map(IPv6Address, ("fe80::a", "fe80::b"))
 OMR = IPv6Network((PEER, 64), strict=False)
@@ -123,6 +124,31 @@ class PowerRoutes(unittest.TestCase):
             else:
                 with self.subTest(offset=offset), self.assertRaises(ValueError):
                     check(rows)
+
+    def test_lifetime_at_final_reply_requires_unambiguous_refresh(self):
+        rows = fixture["timeline"]("BBBAAAAA", "BBBBBAAA", size=1232)
+        edge = BASE + 1500 * MS
+        last = rows[7, 1][0]
+        rows["survivor"] = BASE - S, advertisement(B, 10)
+        rows["returning"] = BASE + 2500 * MS, advertisement(A, 5)
+
+        def replay():
+            return verify_return(BytesIO(pcap(rows)), HOST, PEER, MACS, (RA, RB), edge)[1]
+
+        for gateway, key in ((A, "returning"), (B, "survivor")):
+            rows["prior"] = last - S, advertisement(gateway, 3)
+            for offset in (-1, 0, 1):
+                rows["refresh"] = last + offset, advertisement(gateway, 1800)
+                with self.subTest(gateway=key, offset=offset):
+                    if offset == 0:
+                        with self.assertRaisesRegex(ValueError, "ambiguous OMR lifetime"):
+                            replay()
+                    else:
+                        expected = 1800*S - 1 if offset < 0 else 2*S
+                        self.assertEqual(replay()[key]["remaining_at_last_reply_ns"], expected)
+            # A tied refresh with the very same deadline changes nothing.
+            rows["refresh"] = last, advertisement(gateway, 2)
+            self.assertEqual(replay()[key]["remaining_at_last_reply_ns"], 2*S)
 
     def test_refresh_cannot_erase_lapse(self):
         for key, mac, expiry in (("old", A, BASE + 4*S), ("new", B, BASE + 14*S)):

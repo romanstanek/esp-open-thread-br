@@ -97,12 +97,12 @@ def _echo(text, target, limit, preflight, observed_us):
     if preflight is not None:
         earliest = min([sends[0]] + [stamp - SECOND for stamp in timeouts.values()])
         check_start(preflight, (host, peer), first_event, first_reply, earliest)
-    return rtts, sends
+    return rtts, sends, max(max(sends), max(timeouts, default=-1))
 
 
 def initial_guard(replies, target, *, preflight=None, observed_us=None):
     """The eighth-second probe can already be present but cannot fill an earlier gap."""
-    rtts, _ = _echo(replies, target, 9, preflight, observed_us)
+    rtts, _, _ = _echo(replies, target, 9, preflight, observed_us)
     require(sum(i in rtts for i in range(8)) >= 7, "too few initial replies")
 
 
@@ -144,8 +144,12 @@ def secondary_guard(polls, survivor, text, pair, sends, *, window_us=None):
 def guard(polls, replies, target, survivor, *, preflight=None, secondary=None, observed_us=None,
           secondary_window_us=None):
     """Raise ValueError if either independent pre-withdrawal check fails."""
-    rtts, sends = _echo(replies, target, 25, preflight, observed_us)
-    require(all(rtts.get(i, SECOND) < SECOND for i in range(18, 22)), "missing or late guard reply")
+    rtts, sends, last = _echo(replies, target, 25, preflight, observed_us)
+    # Route readback can run until second 25. Don't withdraw on the strength
+    # of 18–21 if the running train already shows a newer loss or late reply.
+    # A probe still in flight need not have produced any event yet.
+    require(all(rtts.get(i, SECOND) < SECOND for i in range(18, max(21, last) + 1)),
+            "missing or late guard reply")
     if secondary is None:
         _polls(polls, survivor)
     else:

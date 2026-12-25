@@ -55,6 +55,11 @@ def _coverage(events, first, cut, end):
             break
         if stamp >= first and (expiry is None or expiry <= stamp):
             raise ValueError("missing or expired OMR route during trial")
+        # Return and cable reports use the last counted RIO to compute
+        # the lifetime at the final reply. A refresh tied with that reply
+        # cannot establish whether its new deadline applied yet.
+        if stamp == end and deadline != expiry:
+            raise ValueError("ambiguous OMR lifetime at coverage end")
         if stamp == prior and deadline != expiry:
             raise ValueError("ambiguous simultaneous OMR refreshes")
         prior, expiry = stamp, deadline

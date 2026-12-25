@@ -56,6 +56,26 @@ class Rotation(unittest.TestCase):
             edges = schedule(alt)
             self.assertEqual([a for a, _, _ in edges], [b for _, b, _ in edges[-1:] + edges[:-1]])
 
+    def test_restored_roles_match_health(self):
+        all_passes = runpy.run_path(str(Path(__file__).with_name("handoff_trial.py")))["all_passes"]
+        all_passes(self.root)
+        campaign = self.root / "campaign"
+        session = campaign / "immediate-first"
+        runner = session / "runner.txt"
+        original = runner.read_text()
+        # Both altered summaries are individually valid topologies. Neither
+        # agrees with the radio snapshots bracketing this pass.
+        self.assertIn("('s', 'leader', False)", original)
+        no_leader = original.replace("('s', 'leader', False)", "('s', 'router', False)")
+        for altered in (no_leader, no_leader.replace("('w', 'router', False)", "('w', 'leader', False)")):
+            runner.write_text(altered)
+            with self.subTest(summary=altered.splitlines()[-2], campaign=False):
+                with self.assertRaisesRegex(ValueError, "restored roles"):
+                    review(runner, session / "session", "immediate", peer_map=session / "peers.json")
+            with self.subTest(summary=altered.splitlines()[-2], campaign=True):
+                with self.assertRaisesRegex(ValueError, "restored roles"):
+                    review_campaign(campaign, self.root)
+
     def test_return_coverage(self):
         all_passes = runpy.run_path(str(Path(__file__).with_name("handoff_trial.py")))["all_passes"]
         live = all_passes(self.root, admissions=BOARDS, returns="mp")

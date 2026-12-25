@@ -110,7 +110,7 @@ def verify(stream, host, peer, macs, routers, count, size, down_ns, up_ns, *, pi
         from cable_console import review
         result["console"] = review(polls, boards, builds, report_sha256, host, peer, origin,
                                    train["probes"], down_ns, up_ns, uncertainty_ns,
-                                   identifier=window["identifier"], size=size,
+                                   fresh=fresh, identifier=window["identifier"], size=size,
                                    require_return_trace=require_return_trace)
     # A survivor cannot observe a reply to a request sent into the
     # disconnected port. Keep that ingress distinct from a later loss.

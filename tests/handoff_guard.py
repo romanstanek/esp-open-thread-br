@@ -122,6 +122,22 @@ class Guard(unittest.TestCase):
                 with self.subTest(seq=seq, delay=delay), self.assertRaises(ValueError):
                     guard(polls(), stream(delays), PEER, "p")
 
+    def test_new_failure_during_route_readback(self):
+        # The required tail succeeded, then the route checks ran long enough
+        # for the still-running primary ping to report a new failure.
+        for seq in (22, 23):
+            prefix = stream([40]*seq)
+            warning = f"12:00:{seq+1}.000000 Request timeout for seq {seq}\n"
+            observed = (seq+1)*1_000_000 + 200_000
+            for text in (prefix + warning, stream([40]*seq + [1000]),
+                         stream([40]*seq + [None, 40])):
+                with self.subTest(seq=seq, last=text.splitlines()[-1]), self.assertRaisesRegex(
+                        ValueError, "missing or late guard reply"):
+                    guard(polls(), text, PEER, "p", observed_us=observed)
+            # No extra wait for an outstanding probe or a successful tail.
+            guard(polls(), prefix, PEER, "p", observed_us=seq*1_000_000 + 20_000)
+            guard(polls(), stream([40]*seq + [999.999]), PEER, "p", observed_us=observed)
+
     def test_stream_integrity(self):
         good = stream()
         for bad in ("", good.rstrip(), good + good.splitlines()[-1] + "\n", stream([None]+[40]*21),

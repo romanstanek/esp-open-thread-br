@@ -44,6 +44,7 @@ def restored(lines):
                     for board, role, enabled in rows), "unexpected final topology")
     except (ValueError, TypeError, SyntaxError, RecursionError):
         raise ValueError("invalid restoration record") from None
+    return {board: role for board, role, _ in rows}
 
 
 def poll_samples(lines):
@@ -159,7 +160,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
     if radio or (len(lines) == 27 and lines[-3] == "transit sw"):
         transit = True
         lines.pop(-3)
-    restored(lines)
+    restored_roles = restored(lines)
     triples = schedule(alternate)
     # These are the runner's local stop acknowledgements. Only the separate
     # Ethernet capture can establish that an RA reached the wire.
@@ -276,9 +277,15 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
     health = None
     require(builds is None or radio, "image check requires health captures")
     if radio:
-        from handoff_health import radio_health
-        health = radio_health([stem.parent / "before", stem.parent / "after"],
+        from handoff_health import radio_health, read_sample
+        after = stem.parent / "after"
+        health = radio_health([stem.parent / "before", after],
                               span_s=duration / 1e6, builds=builds, btmf=btmf)
+        # The collector checks each closing status against the same restored
+        # snapshot it prints in the runner summary. Preserve that binding.
+        seen = set()
+        require(all(read_sample(after, label, seen).sample["role"] == restored_roles[label]
+                    for label in BOARDS), "restored roles disagree with closing health")
     return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
                 admission_trials=admission_trials, path_trials=path_trials, return_trials=return_trials,
                 secondary_replies=4 * len(triples) if dual else 0,
