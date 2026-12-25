@@ -3723,6 +3723,60 @@ static void repeated_link_restart_test(void)
     puts("PASS  repeated Ethernet reconnect during DAD waits for fresh validation in both directions");
 }
 
+static void reconnect_backoff_test(void)
+{
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    check_restart_transit(true);
+    auto_duplicate = true;
+    step(now + 500);
+    auto_duplicate = false;
+    int64_t original = now + 10000;
+    assert(installed.dad_retry_ms == original && onlink.owned < 0);
+    check_restart_transit(false);
+    unsigned adds = auto_adds;
+
+    // Lose the down callback that normally clears the duplicate backoff.
+    // A new link with the same /64 must retry before the old deadline.
+    infra_disconnect();
+    fail_apply = true;
+    step(now + 500);
+    fail_apply = false;
+    assert(installed.dad_retry_ms == original && !current.up);
+    check_restart_transit(false);
+    auto_duplicate = true;
+    step(now + 500);
+    auto_duplicate = false;
+    int64_t renewed = now + 10000;
+    assert(auto_adds == adds + 1 && installed.dad_retry_ms == renewed && onlink.owned < 0);
+    check_restart_transit(false);
+    // Conversely, expiry on the first link cannot shorten the new delay.
+    while (now < original) {
+        step(now + 500);
+        assert(installed.dad_retry_ms == renewed && auto_adds == adds + 1);
+        check_restart_transit(false);
+    }
+
+    // Another cable cycle during backoff, now on a conflict-free link.
+    infra_disconnect();
+    step(now + 100);
+    assert(!current.up && !installed.dad_retry_ms);
+    check_restart_transit(false);
+    delay_auto_dad = true;
+    step(now + 500);
+    assert(now < renewed && onlink.tentative && auto_adds == adds + 2);
+    check_restart_transit(false);
+    step(renewed);
+    assert(onlink.tentative && auto_adds == adds + 2);
+    check_restart_transit(false);
+    delay_auto_dad = auto_tentative = false;
+    step(now + 600);
+    check_restart_transit(true);
+    infra_stop();
+    puts("PASS  duplicate address backoff belongs to one Ethernet link and cannot bypass fresh DAD");
+}
+
 static void empty_link_restart_test(void)
 {
     assert(infra_start(start) == OT_ERROR_NONE);
@@ -4083,6 +4137,7 @@ int main(void)
     session_race_tests();
     neighbor_withdrawal_test();
     repeated_link_restart_test();
+    reconnect_backoff_test();
     empty_link_restart_test();
     rio_report_tests();
 #ifdef LAB_BTMF

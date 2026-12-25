@@ -338,8 +338,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 46 hours 30 minutes, 559 health samples covered
-22,319 of 22,320 wired replies and 11,159 of 11,160 mesh replies.
+zero-loss check. After 46 hours 50 minutes, 563 health samples covered
+22,479 of 22,480 wired replies and 11,239 of 11,240 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -1152,6 +1152,21 @@ all three unsolicited announcements were omitted. These are simulated
 capture times. Physical publication, renewal and expiry remain open.
 
 ### Cable recovery timing on 25 December
+
+A synthetic final reply measured 999 ms at the tap and 1,001 ms at
+the host. Replay previously credited all six final replies as timely.
+The [cable check](FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles)
+now requires both RTTs below one second. Tests at 999.999 and 1,000 ms
+also cover the last qualifying survivor reply. The same rule applies
+to timed planned handoffs and restored paths. Retained candidate
+`043dab1` passed the updated replay for 48 synthetic cable trials
+and 48 synthetic handoffs across all twelve ordered gateway pairs.
+The full host suite also passed.
+
+The 22 December physical rotation logs contained 281 immediate and
+432 staged small replies, plus 72 full-size preflight replies. None
+of these host RTTs was within 20 ms of the deadline. No corresponding
+tap captures were available for a two-clock replay.
 
 On retained `b42886d`, 48 synthetic cable trials covered every ordered
 gateway pair, both payload sizes and symmetric and asymmetric returns.

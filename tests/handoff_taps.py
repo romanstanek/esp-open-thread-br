@@ -462,6 +462,11 @@ class CampaignTap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "late restored reply"):
             delayed(1_000_000_000)
 
+        text = capture(1232, log.sends_us[0] / 1e6 - 43200, [40, 40, 1000])
+        path.write_text(text.replace("fd01::1", str(log.pair[0])).replace("fd02::2", str(log.pair[1])))
+        with self.assertRaisesRegex(ValueError, "late restored reply"):
+            delayed(999_999_999)
+
     def test_campaign_rejects_reuse_and_day_shift(self):
         a, b, _ = schedule(True)[-1]
         name = "staged-alternate/session-" + a + b
@@ -497,7 +502,7 @@ class CampaignTap(unittest.TestCase):
 
     def test_survivor_window(self):
         second = 10**9
-        probes = [dict(seq=i, sent_ns=i * second, request="new", reply="new", rtt_ns=10)
+        probes = [dict(seq=i, sent_ns=i * second, request="new", reply="new", rtt_ns=10, host_rtt_us=1)
                   for i in range(10)]
         # A crossing reply and a send exactly on the ACK margin do not count.
         probes[0]["rtt_ns"] = 900_000_000
@@ -510,6 +515,10 @@ class CampaignTap(unittest.TestCase):
         self.assertEqual(window, dict(requests=8, first_timely_seq=2, exceptions=[3, 4, 5, 6],
                                       final_streak=3, final_start_seq=7,
                                       final_first_reply_after_ra_ns=7_499_999_999))
+        probes[7]["host_rtt_us"] = 1_000_000
+        window = survivor_window(probes, second // 2, 900_000_000)
+        self.assertEqual(window["exceptions"], [3, 4, 5, 6, 7])
+        self.assertEqual(window["final_streak"], 2)
         # An advertisement later than the ACK sets the lower bound instead.
         probes[-1]["reply"] = "old"
         window = survivor_window(probes, 8 * second + 1, second)
@@ -625,6 +634,11 @@ class CampaignTap(unittest.TestCase):
         for rtt in (1_000_000_000, 1_001_000_000):
             with self.subTest(rtt=rtt), self.assertRaisesRegex(ValueError, "late post-stop reply"):
                 delayed(rtt)
+
+        text = capture(1232, stream.sends_us[0] / 1e6 - 43200, [40, 40, 1000])
+        path.write_text(text.replace("fd01::1", str(stream.pair[0])).replace("fd02::2", str(stream.pair[1])))
+        with self.assertRaisesRegex(ValueError, "late post-stop reply"):
+            delayed(999_999_999)
 
     def test_conflicts(self):
         for data in (make_tap(self.ping, "m", "p", staged=True),

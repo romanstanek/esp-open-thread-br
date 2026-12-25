@@ -187,6 +187,16 @@ class Continuity(unittest.TestCase):
     def check(self, lines):
         return replay(lines, self.root, self.pin, self.boards, self.data)
 
+    def test_host_deadline_inside_inactive_polls(self):
+        # Sequence 24 is timely before reconnect, but outside the console
+        # bracket. All earlier survivor replies miss the host deadline.
+        timing = {seq: (999, 1001) for seq in range(12, 24)}
+        with self.assertRaisesRegex(ValueError, "inactive polls do not bracket"):
+            replay(self.rows, self.root, self.pin, self.boards, fixture(timing=timing))
+        timing[20] = 999, 999.999
+        result = replay(self.rows, self.root, self.pin, self.boards, fixture(timing=timing))
+        self.assertEqual(result["timely_survivor_replies"], 2)
+
     def test_returning_rio_and_console_clock_uncertainty(self):
         # Same probes and console samples. Move only the returning RIO.
         for offset, routes, manager in ((25299, "after_rio", "after_rio"),

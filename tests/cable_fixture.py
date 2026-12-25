@@ -20,7 +20,7 @@ RETURN_RA_NS = BASE + 26500 * MS
 
 
 def fixture(size=8, reverse=False, *, return_to_a=True, asymmetric=False, missing_survivor=False,
-            return_ra_ns=RETURN_RA_NS):
+            return_ra_ns=RETURN_RA_NS, timing=None):
     """Build a 40-probe 1 Hz cable-loss capture (A down at +9.5 s, up at +24.5 s)."""
     if type(size) is not int or size not in (8, 1232):
         raise ValueError("unsupported probe payload size")
@@ -46,6 +46,9 @@ def fixture(size=8, reverse=False, *, return_to_a=True, asymmetric=False, missin
     rows["ra_a_up"] = return_ra_ns, advertisement(down_mac)
 
     delays = [None if r == "-" else 25 for r in replies]
+    for seq, (tap_ms, host_ms) in (timing or {}).items():
+        rows[seq, 1] = BASE + seq * S + round(tap_ms * MS), rows[seq, 1][1]
+        delays[seq] = host_ms
     return dict(
         raw=pcap(rows),
         ping=ping_log(size, delays),

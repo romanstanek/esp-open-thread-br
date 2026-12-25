@@ -26,6 +26,13 @@ becomes preferred and its first removal callback fails. Both forwarding
 directions remain closed until the next link validates a fresh address
 on the same prefix. The physical timing of this sequence remains open.
 
+A second host regression starts the ten-second duplicate-address
+backoff twice, once on each link. A missed cleanup callback leaves the
+first timer in memory. Reconnecting starts validation immediately, and
+the first deadline cannot shorten the second backoff. A further cable
+cycle clears that delay. Both forwarding directions stay closed while
+the address is tentative, even after the old deadline passes.
+
 The automatic worker also watches carrier during lwIP inspection. When
 inspection sees an outage before the Ethernet event, it invalidates queued
 ND traffic on the TCP/IP thread and requests an immediate worker pass.
@@ -431,6 +438,13 @@ Use 8 or 1,232 payload bytes. The following are minimum replay checks.
   and keep its route live through that reply. Matching withdrawals,
   conflicting paths and ambiguous packet times invalidate the replay.
   Preserve the measured uncertainty even if it makes a run inconclusive.
+- Require both the host and the tap to measure an RTT below one second
+  for every reply credited as timely, including the survivor reply
+  bracketed by the console polls. The 20 ms RTT comparison tolerance
+  only matches observations. In each send phase, `host_late` and
+  `tap_late` list sequences reaching one second on each clock, and
+  `late` is their union. Carrier crossings and arrival order still
+  use the tap timestamps.
 - The first request and the six immediately before disconnect must
   complete in under a second through A on ingress. One additional probe
   may be in flight at disconnect if its reply is observed. It counts
@@ -1972,7 +1986,7 @@ alone cannot establish when macOS removed the route. For staged trials,
 survivor in both directions before the stop command. `final_on_survivor`
 requires the last two requests to follow the observed withdrawal and
 use the survivor in both directions. For staged events both flags also
-require each tap RTT below one second, independent of the host clock
+require each host and tap RTT below one second, independent of the clock
 comparison tolerance. Check loss counts separately even when the
 command succeeds.
 
@@ -1982,7 +1996,7 @@ For each primary train, `survivor_window` includes sends strictly after
 both the observed zero-lifetime advertisement and the stop acknowledgement
 plus the existing 100 ms clock margin. A late reply to an earlier send
 cannot start recovery. Both Ethernet directions must use the survivor
-and the tap RTT must be under one second, including in immediate mode.
+and both host and tap RTTs must be under one second, including in immediate mode.
 `exceptions` lists every sequence in the window that fails this test.
 `first_timely_seq` can precede a later interruption. `final_streak` counts
 consecutive qualifying probes at the end of the train. For a nonempty

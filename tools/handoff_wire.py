@@ -313,7 +313,14 @@ def check_path_traces(stem, count, staged):
     return end, other, drop, admission, elapsed
 
 
-def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None, late_pair=False):
+def subsecond(probe):
+    """Clock agreement alone cannot show that both RTTs met a strict deadline."""
+    return (probe["rtt_ns"] is not None and probe["rtt_ns"] < 1_000_000_000
+            and probe["host_rtt_us"] < 1_000_000)
+
+
+def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None, late_pair=False,
+                 attach_to=None):
     trial = scan(log, size)
     if late_pair and (trial.timeouts_us.keys() != {0} or list(trial.rtts_ms) != [0, 1]
                       or trial.rtts_ms[0] < 1000 or trial.rtts_ms[1] >= 1000
@@ -353,6 +360,10 @@ def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None,
         request = sent[seq][0]
         if request is not None and origin + notice + arrival_limit + rtt_limit < local_us(request):
             raise ValueError("host timeout precedes tap request")
+    if attach_to is not None:
+        for probe in attach_to:
+            ms = trial.rtts_ms.get(probe["seq"])
+            probe["host_rtt_us"] = None if ms is None else round(ms * 1000)
     return dict(max_arrival_difference_us=arrival_error, max_rtt_difference_us=rtt_error)
 
 
@@ -407,7 +418,9 @@ def match_fragment(snapshots, identifier, ping, result):
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
             diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None,
             mixed_sizes=False, admit_trace=None, return_trace=None, return_router=None,
-            diagnose_peer_error=False, frag_snapshots=None):
+            diagnose_peer_error=False, frag_snapshots=None, include_host_rtt=False):
+    if include_host_rtt and ping is None:
+        raise ValueError("host RTTs require a host log")
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if type(diagnose_peer_error) is not bool:
@@ -485,7 +498,8 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
     sustained = (not diagnose_gaps and first is not None and 0 < first <= count - 2 and changes == [first]
                  and all(p["reply"] == "new" for p in probes[-2:]))
     comparison = None if ping is None else compare_host(
-        ping, host, peer, sent, replies, size, zone, hop_limits=hops, late_pair=diagnose_peer_error)
+        ping, host, peer, sent, replies, size, zone, hop_limits=hops, late_pair=diagnose_peer_error,
+        attach_to=probes if include_host_rtt else None)
     result = dict(first_new_request=first, changes=changes, missing_old=missing["old"], host_comparison=comparison,
                   missing_new=missing["new"], paths=dict(paths), sustained=sustained,
                   requests=count - len(unobserved), replies=len(replies), payload_bytes=size, probes=probes)

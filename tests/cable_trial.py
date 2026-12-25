@@ -23,7 +23,7 @@ def train():
     probes = []
     for seq in range(24):
         path = "new" if 8 <= seq < 16 else "old"
-        probes.append(dict(seq=seq, sent_ns=seq * SECOND, rtt_ns=25 * MS, request=path, reply=path))
+        probes.append(dict(seq=seq, sent_ns=seq * SECOND, rtt_ns=25 * MS, host_rtt_us=25000, request=path, reply=path))
     return probes
 
 
@@ -142,6 +142,34 @@ class CableTrial(unittest.TestCase):
                     self.assertEqual(report["first_restored_after_up_ns"], 5525 * MS)
                     self.assertEqual(report["max_reply_gap_ns"], 3 * SECOND)
                     self.assertEqual(report["restored_round_trips"], 10)
+
+    def test_deadline_on_both_clocks(self):
+        for size in (8, 1232):
+            for tap, host in ((999, 999.999), (999, 1000), (999, 1001), (1000, 999)):
+                with self.subTest(size=size, tap=tap, host=host):
+                    data = fixture(size, timing={39: (tap, host)})
+                    if max(tap, host) < 1000:
+                        self.assertEqual(replay(data, require_return=True)["restored_in_final_six"], 6)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "six timely"):
+                            replay(data, require_return=True)
+
+    def test_host_late_baseline_and_survivor(self):
+        with self.assertRaisesRegex(ValueError, "healthy baseline"):
+            replay(fixture(timing={5: (999, 1001)}))
+        result = replay(fixture(timing={13: (999, 1001), 14: (1001, 999)}))
+        events = result["by_send_phase"]["disconnected"]
+        self.assertEqual(events["late"], [13, 14])
+        self.assertEqual(events["host_late"], [13])
+        self.assertEqual(events["tap_late"], [14])
+        self.assertEqual(result["timely_survivor_replies"], result["survivor_replies"] - 2)
+
+    def test_last_timely_survivor(self):
+        timing = {seq: (999, 1001) for seq in range(12, 25)}
+        with self.assertRaisesRegex(ValueError, "only late replies"):
+            replay(fixture(timing=timing))
+        timing[22] = 999, 999.999
+        self.assertEqual(replay(fixture(timing=timing))["timely_survivor_replies"], 1)
 
     def test_reconnect_without_host_reselection(self):
         data = fixture(return_to_a=False)

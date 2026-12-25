@@ -16,7 +16,7 @@ from echo_endpoints import require_routed_pair
 from fleet_endurance import HOST_LINKS
 from handoff_peers import boot_capable, qualified_candidate, return_capable
 from handoff_topology import parse_status
-from handoff_wire import compare_returns, parse_returns
+from handoff_wire import compare_returns, parse_returns, subsecond
 from mdns_wire import require
 from power_survivor import CLOCK_ERROR, HEALTH, SECOND, STATUS, check_records
 from restore_trial import check_commands
@@ -319,7 +319,7 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
             recovery = dict(routes=recovery_window(inactive[-1][0], restored, fresh),
                             manager=recovery_window(stopped[-1], resumed, fresh))
             left, right = inside[0][1]["end"][0] + CLOCK_ERROR, inside[-1][0]["start"][0] - CLOCK_ERROR
-            require(any(p["request"] == p["reply"] == "new" and p["rtt_ns"] < SECOND and
+            require(any(p["request"] == p["reply"] == "new" and subsecond(p) and
                         left < origin + p["sent_ns"] and origin + p["sent_ns"] + p["rtt_ns"] < right
                         for p in probes), "inactive polls do not bracket survivor delivery")
 

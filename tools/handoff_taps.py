@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_preflight import endpoints, scan
 from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
-from handoff_wire import (analyze, check_path_traces, compare_admissions, compare_drops,
+from handoff_wire import (analyze, subsecond, check_path_traces, compare_admissions, compare_drops,
                           compare_peer, compare_returns)
 from matter_ports import PrivateParser, _mac
 from planned_handoff import analyze as analyze_polls
@@ -64,7 +64,7 @@ def survivor_window(probes, withdrawal_ns, ack_ns):
     tail = 0
     failures = []
     for p in eligible:
-        if p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9:
+        if p["request"] == p["reply"] == "new" and subsecond(p):
             if first is None:
                 first = p["seq"]
             tail += 1
@@ -106,7 +106,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
         stream.seek(0)
         small = analyze(stream, host, peer, macs, MODES[mode], 8, ping=ping, zone=zone,
                         withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
-                        campaign_window=window, mixed_sizes=True)
+                        campaign_window=window, include_host_rtt=True, mixed_sizes=True)
         secondary_replies = post_stop_replies = 0
         other_stream = None
         last = window["last"]
@@ -117,13 +117,13 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             observed = {}
             stream.seek(0)
             extra = analyze(stream, host, target, macs, 4, 8, ping=other, zone=zone,
-                            campaign_window=observed, mixed_sizes=True)
+                            campaign_window=observed, include_host_rtt=True, mixed_sizes=True)
             require(observed["vlan"] == window["vlan"], "secondary VLAN mismatch")
             require(extra["paths"] == {"new->new": 4}, "secondary probes must use the survivor")
             for p in extra["probes"]:
                 expected = launch + (14 + p["seq"]) * 10**9
                 stamp = observed["first"] + p["sent_ns"]
-                require(expected - 100_000_000 <= stamp < expected + 1_100_000_000 and p["rtt_ns"] < 10**9,
+                require(expected - 100_000_000 <= stamp < expected + 1_100_000_000 and subsecond(p),
                         "secondary probe outside staged window")
             require(observed["last"] < window["first"] + small["probes"][18]["sent_ns"],
                     "secondary probes overlap the primary guard")
@@ -135,10 +135,10 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             post = {}
             stream.seek(0)
             mtu = analyze(stream, host, target, macs, 3, 1232, ping=after, zone=zone,
-                          campaign_window=post, mixed_sizes=True)
+                          campaign_window=post, include_host_rtt=True, mixed_sizes=True)
             require(post["vlan"] == window["vlan"], "post-stop VLAN mismatch")
             require(mtu["paths"] == {"new->new": 3}, "post-stop probes must use the survivor")
-            require(all(p["rtt_ns"] < 10**9 for p in mtu["probes"]), "late post-stop reply on tap")
+            require(all(subsecond(p) for p in mtu["probes"]), "late post-stop reply")
             require(0 < post["first"] - last <= 10 * 10**9 and post["first"] > ack,
                     "post-stop probes outside restoration window")
             last = post["last"]
@@ -205,12 +205,12 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             first = min(observed["first"], window["first"] + probes[14]["sent_ns"])
             steer = launch + round(polls["steer_s"] * 10**9)
             low = low_through_stop(window["advertisements"], steer, first, command)
-            overlap = all(p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9
+            overlap = all(p["request"] == p["reply"] == "new" and subsecond(p)
                           for p in probes[14:19])
-        guard = all(p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9 and
+        guard = all(p["request"] == p["reply"] == "new" and subsecond(p) and
                     window["first"] + p["sent_ns"] + p["rtt_ns"] < command for p in probes[18:22])
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
-                and (mode != "staged" or p["rtt_ns"] < 10**9) for p in probes[-2:])
+                and (mode != "staged" or subsecond(p)) for p in probes[-2:])
     return dict(survivor_window=survivor_window(probes, ra["observed_ns"], ack - window["first"]),
                 stale_forwarding=stale, overlap_on_survivor=overlap, low_rio_before_overlap=low,
                 first_new_request=small["first_new_request"], changes=small["changes"],
@@ -245,7 +245,7 @@ def inspect_restoration(directory, capture, data, zone, expected, last):
             window = {}
             stream.seek(0)
             result = analyze(stream, host, target, macs, 3, 1232, ping=ping, zone=zone,
-                             campaign_window=window)
+                             campaign_window=window, include_host_rtt=True)
             require(0 < window["first"] - last < 86400 * 10**9, "unordered or stale restoration tap")
             require(vlan is None or vlan == window["vlan"], "mixed restoration VLANs")
             vlan = window["vlan"]
@@ -255,7 +255,7 @@ def inspect_restoration(directory, capture, data, zone, expected, last):
             for probe in result["probes"]:
                 require(gateways[probe["request"]] == row["gateway"], "restored request path mismatch")
                 require(probe["reply"] in gateways, "missing restored reply")
-                require(probe["rtt_ns"] < 10**9, "late restored reply")
+                require(subsecond(probe), "late restored reply")
                 replies[gateways[probe["reply"]]] += 1
             require(replies == row["replies"], "restored reply paths disagree with counters")
             paths[peer] = dict(gateway=row["gateway"], replies=replies)

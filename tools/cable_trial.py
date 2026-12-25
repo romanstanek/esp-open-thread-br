@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 from cable_routes import verify_routes
-from handoff_wire import analyze
+from handoff_wire import analyze, subsecond
 from matter_ports import PrivateParser
 from mdns_wire import require
 
@@ -24,11 +24,12 @@ def delivery(probes, down, up, fresh, uncertainty):
     receipts, survivor, returned = [], [], []
     baseline, timely = [], 0
     final, latest = [], -1
-    phases = {key: dict(requests=0, missing=[], late=[], crossing=[])
+    phases = {key: dict(requests=0, missing=[], late=[], host_late=[], tap_late=[], crossing=[])
               for key in ("baseline", "disconnected", "reconnected")}
     for probe in probes:
         seq, sent, rtt = probe["seq"], probe["sent_ns"], probe["rtt_ns"]
         arrival = None if rtt is None else sent + rtt
+        on_time = subsecond(probe)
         for stamp in (sent, arrival):
             if stamp is not None:
                 require(min(abs(stamp - down), abs(stamp - up)) > uncertainty,
@@ -43,12 +44,16 @@ def delivery(probes, down, up, fresh, uncertainty):
                 require(probe["reply"] == "new", "reply from disconnected router")
             receipts.append(arrival)
             if rtt >= 1_000_000_000:
+                group["tap_late"].append(seq)
+            if probe["host_rtt_us"] >= 1_000_000:
+                group["host_late"].append(seq)
+            if not on_time:
                 group["late"].append(seq)
             if sent < down < arrival or sent < up < arrival:
                 group["crossing"].append(seq)
         if sent < down:
             require(probe["request"] == "old", "gateway changed before disconnect")
-            baseline.append(arrival is not None and arrival < down and rtt < 1_000_000_000)
+            baseline.append(arrival is not None and arrival < down and on_time)
         elif sent < up:
             # Even a later reply cannot have followed a request sent into
             # the disconnected port. Check destination and reply MACs separately.
@@ -56,12 +61,12 @@ def delivery(probes, down, up, fresh, uncertainty):
                 require(probe["request"] == "new", "reply to disconnected ingress")
                 if arrival < up:
                     survivor.append((arrival, seq))
-                    if rtt < 1_000_000_000:
+                    if on_time:
                         timely += 1
-        elif sent > fresh and arrival is not None and rtt < 1_000_000_000 and probe["request"] == probe["reply"] == "old":
+        elif sent > fresh and arrival is not None and on_time and probe["request"] == probe["reply"] == "old":
             returned.append((arrival, seq))
         # Even an earlier, late probe must arrive before the final streak.
-        if sent > fresh and arrival is not None and rtt < 1_000_000_000 and arrival > latest:
+        if sent > fresh and arrival is not None and on_time and arrival > latest:
             final.append(probe["request"] == probe["reply"] == "old")
         else:
             final.clear()
@@ -100,7 +105,8 @@ def verify(stream, host, peer, macs, routers, count, size, down_ns, up_ns, *, pi
     require(isinstance(ping, str) and ping.strip(), "missing host log")
     start = stream.tell()
     window = {}
-    train = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone, campaign_window=window)
+    train = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone, campaign_window=window,
+                    include_host_rtt=True)
     stream.seek(start)
     origin, fresh, routes = verify_routes(stream, host, peer, macs, routers, down_ns, up_ns, uncertainty_ns)
     require(fresh > up_ns + uncertainty_ns, "ambiguous returning advertisement")
