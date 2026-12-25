@@ -85,7 +85,10 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     if (transit && !strncmp(transit, "retry-", 6)) handoff.delay = atoi(transit + 6);
     handoff.survivor = transit && !strcmp(transit, "survivor-250");
     if (handoff.survivor) handoff.delay = 250;
-    handoff.checked = handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
+    if (transit && !strncmp(transit, "stop-", 5)) handoff.stop = transit;
+    if (transit && !strcmp(transit, "stop-retry")) handoff.delay = 750;
+    if (transit && !strcmp(transit, "stop-retry-900")) handoff.delay = 900;
+    handoff.checked = handoff.stop || handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
     const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();
     if (returning)

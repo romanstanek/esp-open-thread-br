@@ -94,6 +94,13 @@ and 10/23 through the returning router with board timers. Waiting 750 ms
 recovered all 23 through the returning router. Every successful retry
 still used the survivor for the reply. Original losses remain counted.
 
+In [simulated survivor withdrawal](FAILOVER-PLAN.md#withdrawing-the-survivor-after-a-confirmed-return),
+the restored gateway carried all 9,000 probes per timer profile while
+the survivor was out of radio range for 45 seconds. In separate runs
+after route withdrawal, a fresh echo through the restored gateway at
+900 ms recovered 49/49 board-timer and 46/46 default-timer misses.
+Physical withdrawal and longer leader loss remain open.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from
@@ -154,10 +161,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 36 hours 45 minutes the four boards had 442 samples
-with no reported health issues. All 17,640 wired replies arrived through
-MP10, including three that took at least one second. Of 8,820 mesh
-probes, 8,819 returned. In round 2762 the P4 CLI
+zero-loss check. At 36 hours 55 minutes the four boards had 444 samples
+with no reported health issues. All 17,720 wired replies arrived through
+MP10, including three that took at least one second. Of 8,860 mesh
+probes, 8,859 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

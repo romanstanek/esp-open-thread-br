@@ -1,4 +1,5 @@
-// B remains active. A test driver can inspect the peer's Network Data,
+// B remains active unless a withdrawal arm is selected.
+// A test driver can inspect the peer's Network Data,
 // which a LAN host would not normally know.
 struct ManagerReturn
 {
@@ -12,6 +13,48 @@ struct ManagerReturn
     char ingress[301]{};
     unsigned delay = 0, parent[16]{};
     bool survivor = false;
+    const char *stop = nullptr;
+    unsigned rxBefore = 0;
+
+    void Withdraw(Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live, Echo &echo, unsigned ms)
+    {
+        const bool isolate = !strcmp(stop, "stop-isolated");
+        const bool staged = isolate || !strcmp(stop, "stop-staged");
+        const bool immediate = !strcmp(stop, "stop-now") || delay != 0;
+        const unsigned due = committed + (immediate ? 0 : 10000);
+        if (ms == committed)
+        {
+            TransitState(a, b, peer, leader, live, echo, false);
+            if (staged) otBorderRoutingSetRoutePreference(live.ot, OT_ROUTE_PREFERENCE_LOW);
+            printf("prepare mode=%s ms=%u via=%c\n", stop, ms, echo.via[echo.sent - 1]);
+        }
+        if (ms == due)
+        {
+            if (ms != committed) TransitState(a, b, peer, leader, live, echo, false, staged);
+            const unsigned last = echo.sent - 1;
+            if (staged) VerifyOrQuit(ingress[last] == 'A' && echo.via[last] == 'A');
+            VerifyOrQuit(LocalOmr(live));
+            echo.stoppedB = true;
+            SuccessOrQuit(otBorderRoutingSetEnabled(live.ot, false));
+            VerifyOrQuit(!LocalOmr(live));
+            printf("withdraw ms=%u via=%c\n", ms, echo.via[last] ? echo.via[last] : '-');
+        }
+        if (ms >= 210000)
+        {
+            VerifyOrQuit(echo.stoppedB);
+            TransitState(a, b, peer, leader, live, echo, true);
+            if (isolate && (ms == 210000 || ms == 255000))
+            {
+                bool away = ms == 210000;
+                const auto rx = otLinkGetCounters(live.ot)->mRxTotal;
+                if (away) rxBefore = rx;
+                else VerifyOrQuit(rx == rxBefore);
+                for (auto *node : {&a, &b, &peer}) node->SetRadioRange(away ? 5 : 0);
+                b.SetPosition(away ? 10 : 0, 0);
+                printf("radio_b ms=%u away=%d rx=%u\n", ms, away, rx);
+            }
+        }
+    }
 
     // The host can see a missing reply, but cannot inspect peer state.
     // Keep a separate identifier space so late originals remain visible.
@@ -19,6 +62,10 @@ struct ManagerReturn
     {
         const unsigned original = echo.sent;
         if (original <= 120 || ingress[original] != 'A' || echo.arrived[original]) return;
+        // In withdrawal trials the existing witness fallback still owns
+        // the pre-commit slots. Only repeat after B has stopped.
+        if (stop && !echo.stoppedB) return;
+        if (stop) VerifyOrQuit(!survivor);
         VerifyOrQuit(installed && qualified && echo.extra < 15 && ms == (original - 1) * 1000 + delay);
         const unsigned id = Echo::kRegular + ++echo.extra;
         parent[echo.extra] = original;
@@ -130,6 +177,11 @@ struct ManagerReturn
                 if (useA && !committed) trial = id;
             }
         }
+        if (stop && committed)
+        {
+            VerifyOrQuit(useA);
+            Withdraw(a, b, peer, leader, live, echo, ms);
+        }
         ingress[id] = useA ? 'A' : 'B';
         const bool admit = !useA || installed;
         if (useA && admit) VerifyOrQuit(qualified && otThreadGetDeviceRole(leader.ot) == OT_DEVICE_ROLE_ROUTER);
@@ -151,6 +203,20 @@ struct ManagerReturn
 
     void Finish(Node &a, Node &b, Node &peer, Echo &echo, unsigned cut)
     {
+        if (stop && !strcmp(stop, "stop-isolated"))
+        {
+            const auto rx = otLinkGetCounters(&b.GetInstance())->mRxTotal;
+            VerifyOrQuit(rx > rxBefore);
+            for (auto *node : {&a, &b})
+            {
+                auto *other = node == &a ? &b : &a;
+                otRouterInfo info{};
+                SuccessOrQuit(otThreadGetRouterInfo(&node->GetInstance(),
+                                                     otThreadGetRloc16(&other->GetInstance()), &info));
+                VerifyOrQuit(info.mLinkEstablished && info.mLinkQualityIn && info.mLinkQualityOut);
+            }
+            printf("radio_b restored rx=%u\n", rx);
+        }
         if (delay) printf("retry delay_ms=%u attempts=%u\n", delay, echo.extra);
         for (unsigned i = 1; i <= echo.extra; ++i)
         {

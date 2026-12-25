@@ -19,7 +19,7 @@ class Event(NamedTuple):
     route: tuple
 
 
-def check(log, mode, control):
+def check(log, mode, control, *, start=SWITCH):
     delay = int(mode.split("-")[1])
     gateway = "B" if mode.startswith("survivor") else "A"
 
@@ -29,7 +29,7 @@ def check(log, mode, control):
 
     trace = parse(log, True)
     _, _, probes, replies, mappings = trace[2]
-    expected = [i for i in range(SWITCH, END) if "ingress=A" in probes[i]
+    expected = [i for i in range(start, END) if "ingress=A" in probes[i]
                 and (not replies[i].arrival or replies[i].arrival > i * 1000 + delay)]
     lines = log.read_text().splitlines()
     require([line for line in lines if line.startswith("retry ")] ==
@@ -40,7 +40,7 @@ def check(log, mode, control):
     require(len(expected) == len(rows) == len(sends) == len(routes) <= 15)
     require([i for i in range(SWITCH, END) if not replies[i].arrival] ==
             [i for i in range(SWITCH, END) if not control[2][3][i].arrival])
-    require(all(replies[i].arrival or i in expected for i in range(SWITCH, END)))
+    require(all(replies[i].arrival or i in expected for i in range(start, END)))
     if not expected:
         require(trace == control)
         return []

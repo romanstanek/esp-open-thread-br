@@ -3571,6 +3571,62 @@ Even the 750 ms results depend on B still forwarding replies. A retry
 does not qualify a zero-loss run. The experiment changes no firmware
 and does not establish that a physical host can select B on demand.
 
+### Withdrawing the survivor after a confirmed return
+
+The [withdrawal comparison](tests/manager_withdraw.py) uses the same
+45-second initial isolation, shared OMR and 1 Hz traffic as the checked
+return. Commit is the first send slot after a successful witness through
+A. Compare seven arms per seed with `tools/test-weight-recovery.sh` and
+again with `--board-timers`. Each run keeps the original destination.
+
+1. Keep B active as a control.
+2. Stop B's routing manager at commit.
+3. Wait ten seconds and then stop B.
+4. Lower B's route preference at commit and stop it ten seconds later.
+   Require the peer to select A, all three nodes to see the preference
+   change and the last probe to have returned through A before stopping B.
+5. Repeat step 4 and move B out of radio range from 210 to 255 seconds
+   after the initial cut.
+6. Repeat step 2 with one fresh host echo through A at 750 ms if an
+   original sent after withdrawal has no reply.
+7. Repeat step 6 with a 900 ms wait.
+
+On 24 December the initial 100 seeds exposed a missed retry with board
+timers in seed 47. A had no next hop 750 ms after the request. The
+900 ms variant was added after this finding. Seeds 101–200 provided
+a second comparison. The table counts original misses after commit
+and separate retries reaching simulated Ethernet within one second
+of the original send. Retries are never credited to the original ID.
+
+| Timers | Seeds | Original misses / requests per arm | Recovered at 750 ms | Recovered at 900 ms |
+| --- | --- | ---: | ---: | ---: |
+| Board | 1–100 | 23 / 15,068 | 22/23 | 23/23 |
+| Board | 101–200 | 26 / 15,089 | 26/26 | 26/26 |
+| Default | 1–100 | 19 / 14,919 | 19/19 | 19/19 |
+| Default | 101–200 | 27 / 15,148 | 27/27 | 27/27 |
+
+Seed 184 also missed the first witness at 120 seconds in both profiles.
+The sender used B at 121 seconds, confirmed A ingress at 122 seconds
+and committed at 123 seconds. This loss precedes withdrawal and is
+excluded from the table. Neither retry variant acts before withdrawal.
+
+The confirmation reply used B in 193/200 board-timer and 194/200
+default-timer runs. With staging, every reply received from commit
+onward used A. Simply waiting ten seconds still sent 1,919 and 1,930
+replies respectively through B in that window. The original missing
+probe IDs after commit matched across all arms in each seed.
+
+In the radio isolation arm, all three nodes saw only A publishing the
+shared OMR and external route during the final 75 seconds. B's receive
+counter stayed constant during isolation. All 9,000 probes per profile
+in that interval returned through A before B moved back. All 6,000
+subsequent probes per profile returned through A. B received frames
+again and both routers reported an established link with nonzero
+quality in each direction at the end. B's routing manager remained
+disabled. This bounded interval ends before the default
+120-second Network ID timeout. It does not test prolonged leader loss,
+physical Ethernet routing or a real power cut.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

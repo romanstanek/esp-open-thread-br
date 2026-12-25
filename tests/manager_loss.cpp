@@ -163,6 +163,7 @@ struct Echo
     Ip6::Address src, dst;
     const Ip6::Address *native = nullptr;
     const bool *readyA = nullptr;
+    bool stoppedB = false;
     unsigned cut = 0;
     bool blocked[301]{};
     unsigned sent = 0, first = 0, count = 0;
@@ -211,6 +212,14 @@ struct Echo
                          echo.Expected(id) && !echo.arrived[id]);
 #ifdef OPENBR_WEIGHT_WIRE
             VerifyOrQuit(!echo.blocked[id]);
+            if (gateway == 'B' && echo.stoppedB)
+            {
+                VerifyOrQuit(echo.peerAt[id]);
+                echo.blocked[id] = true;
+                printf("withdraw_blocked id=%u ms=%u\n", id, Now() - echo.cut);
+                otMessageFree(msg);
+                return;
+            }
             // The single simulated lwIP stack belongs to B until A has
             // routes. Do not credit a Thread callback on unready A as
             // Ethernet output through B's installed route.
@@ -296,7 +305,10 @@ int main(int argc, char **argv)
                          !strcmp(transit, "fixed-return") || !strcmp(transit, "checked-return") ||
                          !strcmp(transit, "peer-return") || !strcmp(transit, "retry-50") ||
                          !strcmp(transit, "retry-100") || !strcmp(transit, "retry-250") ||
-                         !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250"));
+                         !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250") ||
+                         !strcmp(transit, "stop-now") || !strcmp(transit, "stop-later") ||
+                         !strcmp(transit, "stop-staged") || !strcmp(transit, "stop-isolated") ||
+                         !strcmp(transit, "stop-retry") || !strcmp(transit, "stop-retry-900"));
             continue;
         }
 #endif
