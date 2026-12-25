@@ -448,6 +448,8 @@ class Lab:
             second = path.name == "restored-w.large"
             assert (target, count, size) == ("fd22::2" if second else "fd22::1", 3, 1232)
             self.restorations.append(target)
+            if self.fault == ("late_restore_w" if second else "late_restore_s"):
+                times[2] = 1000
             gateway = self.gateway(target)
             other = "p" if gateway == "m" else "m"
             # Replies can legitimately return via a different border router.
@@ -1145,14 +1147,15 @@ class Collector(unittest.TestCase):
 
     def test_incomplete_restoration(self):
         for fault in ("missing_requests", "missing_replies", "restore_denial", "wrong_ingress", "restore_loss",
-                      "new_source"):
+                      "late_restore_s", "late_restore_w", "new_source"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     self.collect(fault=fault)
                 self.assertEqual(len(self.lab.departures), 12)
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 self.assertNotIn("restored True", (self.root / "runner.txt").read_text())
-                expected = ["fd22::1", "fd22::2"] if fault in ("missing_replies", "restore_loss") else ["fd22::1"]
+                reached_second = fault in ("missing_replies", "restore_loss", "late_restore_w")
+                expected = ["fd22::1", "fd22::2"] if reached_second else ["fd22::1"]
                 self.assertEqual(self.lab.restorations, expected)
 
     def test_off_link_source_aborts_before_withdrawal(self):

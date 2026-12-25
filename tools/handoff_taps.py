@@ -56,6 +56,28 @@ def low_through_stop(advertisements, steer, first, command):
     return expiry is not None and expiry > command
 
 
+def survivor_window(probes, withdrawal_ns, ack_ns):
+    """Use primary sends after both withdrawal and the stop ACK clock margin."""
+    boundary = max(withdrawal_ns, ack_ns + 100_000_000)
+    eligible = [p for p in probes if p["sent_ns"] > boundary]
+    first = None
+    tail = 0
+    failures = []
+    for p in eligible:
+        if p["request"] == p["reply"] == "new" and p["rtt_ns"] < 10**9:
+            if first is None:
+                first = p["seq"]
+            tail += 1
+        else:
+            failures.append(p["seq"])
+            tail = 0
+    start = eligible[-tail] if tail else None
+    return dict(requests=len(eligible), first_timely_seq=first, exceptions=failures,
+                final_streak=tail, final_start_seq=start["seq"] if start else None,
+                final_first_reply_after_ra_ns=(start["sent_ns"] + start["rtt_ns"] - withdrawal_ns
+                                               if start else None))
+
+
 def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     large = stem.with_suffix(".large").read_text()
     ping = stem.with_suffix(".ping").read_text()
@@ -189,7 +211,8 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
                     window["first"] + p["sent_ns"] + p["rtt_ns"] < command for p in probes[18:22])
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
                 and (mode != "staged" or p["rtt_ns"] < 10**9) for p in probes[-2:])
-    return dict(stale_forwarding=stale, overlap_on_survivor=overlap, low_rio_before_overlap=low,
+    return dict(survivor_window=survivor_window(probes, ra["observed_ns"], ack - window["first"]),
+                stale_forwarding=stale, overlap_on_survivor=overlap, low_rio_before_overlap=low,
                 first_new_request=small["first_new_request"], changes=small["changes"],
                 secondary_replies=secondary_replies, post_stop_replies=post_stop_replies,
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
@@ -232,6 +255,7 @@ def inspect_restoration(directory, capture, data, zone, expected, last):
             for probe in result["probes"]:
                 require(gateways[probe["request"]] == row["gateway"], "restored request path mismatch")
                 require(probe["reply"] in gateways, "missing restored reply")
+                require(probe["rtt_ns"] < 10**9, "late restored reply")
                 replies[gateways[probe["reply"]]] += 1
             require(replies == row["replies"], "restored reply paths disagree with counters")
             paths[peer] = dict(gateway=row["gateway"], replies=replies)
@@ -295,6 +319,8 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
         secondary_replies=sum(e["secondary_replies"] for e in events.values()),
         post_stop_replies=sum(e["post_stop_replies"] for e in events.values()),
         sustained=sum(e["sustained"] for e in events.values()),
+        uninterrupted_after_stop=sum(e["survivor_window"]["final_streak"] ==
+                                     e["survivor_window"]["requests"] >= 2 for e in events.values()),
         final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
         stale_forwarding=sum(len(e["stale_forwarding"]) for e in events.values()),
         staged_overlap_on_survivor=sum(e["overlap_on_survivor"] is True for e in events.values()),

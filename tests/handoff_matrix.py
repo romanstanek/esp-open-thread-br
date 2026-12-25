@@ -68,6 +68,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert control["totals"]["loss_by_first_new_poll"] == {
         "2": dict(trials=1, trials_with_loss=1, missing_sequences={"2": 1})}
     assert len(matrix([immediate])["staged"]["missing"]) == 12
+    assert control["totals"]["warned_missing"] == repeated["warned_late"] == 0
+    warned = capture(root, "warning", "m", "p", immediate=True, loss=True)
+    warning_file = warned.with_suffix(".ping")
+    warning_file.write_text(warning_file.read_text().replace(
+        "00:00:03.20", "00:00:03.18 Request timeout for seq 2\n00:00:03.20"))
+    warning_counts = matrix([immediate, warned])["immediate"]["totals"]
+    assert warning_counts["warned_missing"] == 1 and warning_counts["lost"] == 2
     delayed = capture(root, "delayed", "m", "p", immediate=True)
     delayed.write_text(delayed.read_text().replace("1 withdraw m", "0.5 steer m\n1 withdraw m"))
     classified = matrix([delayed])

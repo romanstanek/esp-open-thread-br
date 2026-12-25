@@ -99,7 +99,7 @@ def check_timing(lines, trial, stream, mode):
 RESTORE_FILES = {"s": "restored.large", "w": "restored-w.large"}
 
 
-def restored_probe(row, peer, stream, source, target):
+def restored_probe(row, peer, stream, source, target, *, overlap=False):
     """Check an isolated three-echo window. Return only public labels and counts."""
     require(type(row) is list and len(row) == 6, "invalid restoration record")
     label, network, first, before, last, after = row
@@ -117,6 +117,7 @@ def restored_probe(row, peer, stream, source, target):
         require(requests == (3 if k == first else 0) and replies[k] >= 0 and denied == 0,
                 "unexpected restored transit")
     require(sum(replies.values()) == 3, "missing or extra restored replies")
+    require(max(stream.rtts_ms.values()) < 1000, "late overlap reply" if overlap else "late restored reply")
     for seq, send in stream.sends_us.items():
         require(abs(send - stream.sends_us[0] - seq * 1_000_000) <= 500_000,
                 "invalid restoration cadence")

@@ -145,6 +145,31 @@ def reject(log=STAGED, output=ping()):
     raise AssertionError("ambiguous evidence accepted")
 
 
+# Interim timeouts are not final losses. A reply 25 ms after the warning
+# needs an RTT of at least 1025 ms, even across midnight.
+warning = "12:00:05.000000 Request timeout for seq 4\n"
+late = ping().replace("12:00:05.025", "12:00:05.050").replace("12:00:04.025", warning + "12:00:05.025")
+late = late.replace("icmp_seq=4 hlim=254 time=25 ms", "icmp_seq=4 hlim=254 time=1025 ms")
+midnight = late.replace("12:00:05.000000", "23:59:59.999999").replace("12:00:05.025", "00:00:00.024999")
+midnight = midnight.replace("12:00:05.050", "00:00:00.049999")
+for i in range(4):
+    midnight = midnight.replace(f"12:00:0{i}.025", f"23:59:{55+i}.024999")
+for text in (late, midnight):
+    summary = analyze(STAGED.splitlines(), text)
+    assert summary["late_1hz"] == 1 and summary["received"] == 6
+    assert summary["warned_late"] == [4] and summary["warned_missing"] == []
+    reject(output=text.replace("1025 ms", "1024.999 ms"))
+missing = ping((4,)).replace("12:00:05.025", warning + "12:00:05.025")
+assert analyze(STAGED.splitlines(), missing)["missing_ranges"] == [(4, 4)]
+assert analyze(STAGED.splitlines(), missing)["warned_missing"] == [4]
+reject(output=ping().replace("12:00:04.025", "12:00:04.010 Request timeout for seq 4\n12:00:04.025"))
+reject(output=late.replace(warning, warning * 2))
+reject(output=late.replace(warning, "Request timeout for seq 4\n"))
+reject(output=late.replace("timeout for seq 4", "timeout for seq 6"))
+reject(output=late.replace("timeout for seq 4", "timeout for seq 3"))
+print("PASS  historical handoff timeouts distinguish late replies from inconsistent RTTs")
+
+
 for bad in (
     STAGED.replace("1.2", "1.0"), STAGED.replace("4.2", "3.1"),
     STAGED.replace("9 12", "9 10"), STAGED.replace("8 9", "4294967296 9"),

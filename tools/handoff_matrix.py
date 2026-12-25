@@ -96,6 +96,8 @@ def totals(trials, *, preflight=False):
                 trials_with_loss=len(trials) - len(lossless),
                 sent=sum(t["sent"] for t in trials), received=sum(t["received"] for t in trials),
                 lost=lost, late_1hz=sum(t["late_1hz"] for t in trials),
+                warned_missing=sum(len(t["warned_missing"]) for t in trials),
+                warned_late=sum(len(t["warned_late"]) for t in trials),
                 counter_timing=counter_summary(trials),
                 switch_timing=switch_summary(trials),
                 loss_by_first_new_poll=loss_by_switch(trials),

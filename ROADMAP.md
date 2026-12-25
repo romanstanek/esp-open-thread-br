@@ -42,6 +42,14 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+[Replaying 28 physical handoffs](FAILOVER-PLAN.md#historical-timeout-replay)
+confirmed that all nine immediate-withdrawal timeout warnings remained
+unanswered. Staged trials delivered 532/532 replies. The host logs lack
+per-packet return paths. In a separate [synthetic Ethernet replay](FAILOVER-PLAN.md#timely-replies-after-the-stop-acknowledgement),
+all 48 trials finished on the survivor, but only 24 delivered every
+eligible probe through it after stop. Candidate hardware verification
+remains open.
+
 In [fixed-time simulated relay cuts](FAILOVER-PLAN.md#fixed-time-relay-cuts-during-planned-handoff),
 leaving both routes at medium lost 528 of 1,000 probes after waiting
 22 seconds and 541 after 25 seconds. Lowering the departing route first
@@ -206,10 +214,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 39 hours the four boards had 469 samples
-with no reported health issues. All 18,720 wired replies arrived through
-MP10, including three that took at least one second. Of 9,360 mesh
-probes, 9,359 returned. In round 2762 the P4 CLI
+zero-loss check. At 39 hours 15 minutes the four boards had 472 samples
+with no reported health issues. All 18,840 wired replies arrived through
+MP10, including three that took at least one second. Of 9,420 mesh
+probes, 9,419 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

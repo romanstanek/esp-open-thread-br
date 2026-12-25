@@ -39,6 +39,47 @@ PING = runpy.run_path(str(Path(__file__).with_name("watch-failover.py")))
 TIME = r"([0-9]{1,10}(?:\.[0-9]{1,6})?)"
 POLL = re.compile(TIME + r" ([swpm]) ([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,10})")
 EVENT = re.compile(TIME + r" (steer|withdraw) ([swpm])")
+CLOCK = re.compile(r"\b([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]\.[0-9]{1,6})\s+")
+TIMEOUT = re.compile(r"Request timeout for seq ([0-9]{1,5})$")
+
+
+def check_timeouts(ping, count, times):
+    """The 1 Hz timeout is interim. A later reply must account for the wait."""
+    if "Request timeout" not in ping:
+        return set()
+    pending, received = {}, set()
+    last = None
+    for line in ping.splitlines():
+        reply = PING["REPLY"].search(line)
+        timeout = TIMEOUT.search(line)
+        if "Request timeout" in line and (not timeout or reply):
+            raise ValueError("invalid timeout record")
+        event = timeout or reply
+        if not event:
+            continue
+        # Older --apple-time captures use fractional seconds of varying width.
+        clock = CLOCK.search(line, 0, event.start())
+        if not clock:
+            raise ValueError("missing timeout or reply timestamp")
+        stamp = int(clock[1])*3600 + int(clock[2])*60 + Decimal(clock[3])
+        if last is not None:
+            elapsed = stamp - last % 86400
+            if elapsed < -43200:
+                elapsed += 86400
+            if not 0 <= elapsed < 43200:
+                raise ValueError("unordered timeout or reply")
+            stamp = last + elapsed
+        last = stamp
+        seq = int(event[1])
+        if timeout:
+            if seq >= count or seq in pending or seq in received:
+                raise ValueError("unexpected timeout")
+            pending[seq] = stamp
+        else:
+            received.add(seq)
+            if seq in pending and Decimal(str(times[seq])) < 1000 * (1 + stamp - pending[seq]):
+                raise ValueError("reply contradicts timeout")
+    return set(pending)
 
 
 def deltas(first, last):
@@ -155,6 +196,7 @@ def analyze(lines, ping):
     intervals = PING["arrival_gaps"](ping, count)
     if intervals is None or None in times.values():
         raise ValueError("incomplete echo timing")
+    warned = check_timeouts(ping, count, times)
     return dict(direction=f"{polls[0][1]}->{polls[-1][1]}",
                 steer_s=float(events["steer"][0]) if "steer" in events else None,
                 withdraw_s=float(withdraw), gateway_vs_withdrawal=phase,
@@ -166,6 +208,7 @@ def analyze(lines, ping):
                 survivor_windows=survivor_windows(polls, start, switch, cut, withdraw),
                 survivor_total=deltas(polls[0], polls[-1]),
                 survivor_to_last_prewithdraw_poll=deltas(polls[0], polls[cut-1]),
+                warned_missing=sorted(warned - set(received)), warned_late=sorted(warned & set(received)),
                 prewithdraw_paired_tail=paired, sent=count, received=len(received),
                 missing_ranges=PING["gaps"](received, count), late_1hz=len(PING["slow_replies"](ping, count)),
                 max_rtt_ms=max(times.values(), default=None),

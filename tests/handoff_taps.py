@@ -10,7 +10,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from handoff_taps import inspect_edge, inspect_restoration, inventory, low_through_stop, review_taps, withdrawal_counts
+from handoff_taps import survivor_window, inspect_edge, inspect_restoration, inventory, low_through_stop, review_taps, withdrawal_counts
 from handoff_peers import BOARDS, build_directory, digest
 from qualify_fleet import SCOPE
 from handoff_rotation import MODES, RESTORE_FILES, review_campaign, schedule
@@ -112,6 +112,14 @@ class CampaignTap(unittest.TestCase):
                           result["staged_guard_on_survivor"]), (48, 48, 48, 24))
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
                          (144, 1440, 1440))
+        self.assertEqual(result["uninterrupted_after_stop"], 24)
+        for name, event in result["events"].items():
+            staged = name.startswith("staged/")
+            window = event["survivor_window"]
+            self.assertEqual(window["requests"], 13 if staged else 15)
+            self.assertEqual(window["exceptions"], [] if staged else [9])
+            self.assertEqual(window["final_streak"], 13 if staged else 14)
+            self.assertEqual(window["final_start_seq"], 23 if staged else 10)
         self.assertEqual(result["staged_overlap_on_survivor"], 24)
         self.assertEqual(result["staged_low_rio_before_overlap"], 24)
         self.assertEqual(result["stale_forwarding"], 24)
@@ -430,6 +438,30 @@ class CampaignTap(unittest.TestCase):
         expected["s"]["replies"] = dict(m=1, p=2)
         self.assertEqual(check(split), (expected, rows[11][0]))
 
+    def test_restored_final_reply_deadline(self):
+        directory = self.campaign / "immediate-first"
+        with (self.taps / directory.name / "restored.pcap").open("rb") as stream:
+            rows = dict(enumerate(_frames(stream)))
+        expected = {"s": dict(gateway="m", replies=dict(m=0, p=3)),
+                    "w": dict(gateway="m", replies=dict(m=3, p=0))}
+        path = directory / RESTORE_FILES["w"]
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        log = scan(path.read_text(), 1232, preflight=True)
+        capture = runpy.run_path(str(HERE / "handoff_preflight.py"))["capture"]
+        text = capture(1232, log.sends_us[0] / 1e6 - 43200, [40, 40, 999])
+        path.write_text(text.replace("fd01::1", str(log.pair[0])).replace("fd02::2", str(log.pair[1])))
+
+        # Both variants agree with the host within clock tolerance. The
+        # actual final reply still has to beat the wire deadline.
+        def delayed(rtt_ns):
+            tap = self.root / "restored-deadline.pcap"
+            tap.write_bytes(_wire["pcap"]({**rows, 11: (rows[10][0] + rtt_ns, rows[11][1])}))
+            return inspect_restoration(directory, tap, INVENTORY, "UTC", expected, rows[0][0] - 1)
+
+        self.assertEqual(delayed(999_999_999), (expected, rows[10][0] + 999_999_999))
+        with self.assertRaisesRegex(ValueError, "late restored reply"):
+            delayed(1_000_000_000)
+
     def test_campaign_rejects_reuse_and_day_shift(self):
         a, b, _ = schedule(True)[-1]
         name = "staged-alternate/session-" + a + b
@@ -462,6 +494,28 @@ class CampaignTap(unittest.TestCase):
             capture.write_bytes(original)
             restored.write_bytes(saved)
             timing.write_text(stop)
+
+    def test_survivor_window(self):
+        second = 10**9
+        probes = [dict(seq=i, sent_ns=i * second, request="new", reply="new", rtt_ns=10)
+                  for i in range(10)]
+        # A crossing reply and a send exactly on the ACK margin do not count.
+        probes[0]["rtt_ns"] = 900_000_000
+        probes[3].update(reply=None, rtt_ns=None)
+        probes[4]["request"] = "old"
+        probes[5]["reply"] = "old"
+        probes[6]["rtt_ns"] = second
+        probes[7]["rtt_ns"] = second - 1
+        window = survivor_window(probes, second // 2, 900_000_000)
+        self.assertEqual(window, dict(requests=8, first_timely_seq=2, exceptions=[3, 4, 5, 6],
+                                      final_streak=3, final_start_seq=7,
+                                      final_first_reply_after_ra_ns=7_499_999_999))
+        # An advertisement later than the ACK sets the lower bound instead.
+        probes[-1]["reply"] = "old"
+        window = survivor_window(probes, 8 * second + 1, second)
+        self.assertEqual(window, dict(requests=1, first_timely_seq=None, exceptions=[9],
+                                      final_streak=0, final_start_seq=None, final_first_reply_after_ra_ns=None))
+        self.assertEqual(survivor_window(probes, second, 9 * second)["requests"], 0)
 
     def test_staged_paths(self):
         delayed = self.edge(make_tap(self.ping, "m", "p", staged=True, large=self.large, switch_seq=23))
@@ -636,6 +690,7 @@ if __name__ == "__main__":
             assert result["sustained"] == result["final_on_survivor"] == 48
             assert result["staged_guard_on_survivor"] == 24 and result["small_replies"] == 1440
             assert result["staged_overlap_on_survivor"] == result["staged_low_rio_before_overlap"] == 24
+            assert result["uninterrupted_after_stop"] == 24
             assert result["stale_forwarding"] == 24
             assert result["secondary_replies"] == 96
             assert result["post_stop_replies"] == 72

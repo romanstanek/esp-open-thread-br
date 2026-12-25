@@ -169,11 +169,27 @@ class Rotation(unittest.TestCase):
         first.write_text(capture(1232, 43915, [50]*3))
         with self.assertRaises(OSError):
             replay()
-        other = capture(1232, 43918, [60]*3).replace("fd02::2", self.addresses["w"])
+        # Leave a full second between trains even with the slowest final
+        # S3 reply. Overlap rejection must not mask the per-reply deadline.
+        other = capture(1232, 43919, [60]*3).replace("fd02::2", self.addresses["w"])
         second.write_text(other)
         report = replay()
         self.assertEqual(report["restored_transit"]["w"]["replies"], {"m": 2, "p": 1})
         self.assertNotIn("fd01", json.dumps(report))
+        for path, peer, start in ((first, "s", 43915), (second, "w", 43919)):
+            saved = path.read_text()
+            for seq in range(3):
+                with self.subTest(peer=peer, seq=seq):
+                    delays = [50]*3
+                    for rtt in (999.999, 1000):
+                        delays[seq] = rtt
+                        path.write_text(capture(1232, start, delays).replace("fd02::2", self.addresses[peer]))
+                        if rtt < 1000:
+                            self.assertEqual(replay()["restored_transit"][peer]["max_ms"], rtt)
+                        else:
+                            with self.assertRaises(ValueError):
+                                replay()
+            path.write_text(saved)
         for path, bad in (
             (first, (self.root / "session-mp.large").read_text()),
             (second, other.replace("fd01::1", "fd01::9")),

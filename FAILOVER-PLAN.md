@@ -1398,6 +1398,30 @@ The upper bound is completion of the first survivor poll. Keep negative
 lower bounds. The one-second comparison uses one probe period and cannot
 identify the gateway used by a specific probe.
 
+#### Historical timeout replay
+
+At 1 Hz, a timeout warning is provisional. If a reply follows, its RTT
+must include at least one second plus the elapsed time from warning
+to reply, including across midnight. Replay rejects duplicate warnings,
+warnings for an already answered sequence and contradictory timestamps.
+`warned_missing` and `warned_late` list the affected sequences in each
+trial and count them in the matrix. These are subsets of losses and
+late replies. Do not add them to those totals.
+
+On 24 December, offline replay of 28 saved physical lab trials covered
+all twelve directed gateway pairs in each mode. The table includes
+repeats and different train lengths. Gaps measure time between replies
+on the host, including the probe interval.
+
+| Withdrawal | Timely trials | Replies | Warnings still missing | Warnings later answered | Longest gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 5/14 | 355/364 | 9 | 0 | 2.071970 s |
+| Staged | 14/14 | 532/532 | 0 | 0 | 1.025697 s |
+
+All nine missing probes had warnings. Seven were sequence 9 and two
+were sequence 12. No observed RTT reached a second. The host logs
+do not establish the return gateway or qualify a new firmware image.
+
 Rotation replay checks the first eight polls against the live counter
 limits. At least seven of sequences 0 through 7 must have inferred
 arrival times by the first marker, allowing 5 ms of clock skew. Using
@@ -1916,6 +1940,34 @@ use the survivor in both directions. For staged events both flags also
 require each tap RTT below one second, independent of the host clock
 comparison tolerance. Check loss counts separately even when the
 command succeeds.
+
+#### Timely replies after the stop acknowledgement
+
+For each primary train, `survivor_window` includes sends strictly after
+both the observed zero-lifetime advertisement and the stop acknowledgement
+plus the existing 100 ms clock margin. A late reply to an earlier send
+cannot start recovery. Both Ethernet directions must use the survivor
+and the tap RTT must be under one second, including in immediate mode.
+`exceptions` lists every sequence in the window that fails this test.
+`first_timely_seq` can precede a later interruption. `final_streak` counts
+consecutive qualifying probes at the end of the train. For a nonempty
+streak, `final_start_seq` identifies its first request and
+`final_first_reply_after_ra_ns` times that request's reply from the
+withdrawal advertisement.
+
+`uninterrupted_after_stop` counts trains with at least two eligible
+sends and no exceptions. In a synthetic replay with four retained
+builds, all 48 handoffs finished on the survivor. Only the 24 staged
+trials were uninterrupted after stop. Each immediate trial still used
+the departing path for sequence 9, then delivered sequences 10–23 on
+the survivor. This distinguishes a successful ending from continuous
+delivery. The window does not cover the later restoration trains.
+
+The final S3 and Waveshare restoration trains must each deliver three
+full-size replies under one second on both host and tap. A synthetic
+999 ms host record paired with 999,999,999 ns on the tap passed. The
+same host record paired with 1,000,000,000 ns failed. This deadline
+also applies to the collector before it records successful restoration.
 
 #### Verify steering and simultaneous peer paths on the tap
 

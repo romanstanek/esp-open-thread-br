@@ -305,9 +305,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         idle = [counters(states, extras) for states in (before, after)]
         with private(root / f"overlap-{spare}.json") as record:
             json.dump(dict(probe=row, spares=extras, counters=idle), record)
-        restored_probe(row, peer, stream, source, IPv6Address(target))
+        restored_probe(row, peer, stream, source, IPv6Address(target), overlap=True)
         require(idle[0] == idle[1], "spare still forwarding")
-        require(max(stream.rtts_ms.values()) < 1000, "late overlap reply")
         for board in ["m", "p", *extras]:
             require(ready(board).counters == after[board].counters, "traffic changed before spare withdrawal")
         require(host.gateway(target) == gateway, "route changed before spare withdrawal")
