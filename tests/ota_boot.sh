@@ -45,7 +45,7 @@ run_selection_tests() {
             "$tmp/test" "$slot" "$scenario" 1
         done
     done
-    python3 -E tests/ota_result.py "$tmp/test" "$profile" "${retained[@]}"
+    python3 -E tests/ota_result.py "$tmp/test" "$profile" ${retained[@]+"${retained[@]}"}
 }
 run_selection_tests uart
 run_selection_tests usb -DLAB_OTA=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1

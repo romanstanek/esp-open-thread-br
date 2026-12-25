@@ -35,7 +35,7 @@ local evidence or print a plan. Physical steps require an attended bench.
   no follow-up reservation. Opening USB can reset a host. A free port
   or an exclusive lock does not guarantee a reset-free connection.
   Reuse an established console owner where available. Avoid forcing
-  DTR and RTS low during open. The [25 December interruption](../ROADMAP.md#usb-console-interruption-on-25-december)
+  DTR and RTS low during open. The [25 December interruption](../docs/logs/roadmap-2026-12.md#usb-console-interruption-on-25-december)
   affected all four hosts during that setup. If startup output appears
   or uptime or boot identity changes, abort the trial and check the
   entire fleet before attempting recovery. If changing
@@ -84,7 +84,7 @@ local evidence or print a plan. Physical steps require an attended bench.
   `restored.pcap`. Verify MP10/P4 restoration and both peer probes after
   each pass. On a failed guard preserve the surviving path and inspect
   any active spare or uncleared preference before retrying.
-  For an [aborted staged handoff](../FAILOVER-PLAN.md#aborted-staged-handoffs)
+  For an [aborted staged handoff](../docs/logs/failover-simulations-2026-12.md#aborted-staged-handoffs)
   before the stop, retain both gateways' favored prefix, route preference
   and local Network Data reads alongside all four learned views. Allow
   30 seconds between the first clean check and the recheck. If the

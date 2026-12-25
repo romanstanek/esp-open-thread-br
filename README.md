@@ -837,7 +837,7 @@ previous dataset alone does not rearm routing.
    Use [`lab rio`](docs/health.md#local-advertisement-and-route-timing)
    to compare local advertisement and route installation times on a
    supporting build. The experimental Backbone TMF profile waits for
-   [route installation](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
+   [route installation](docs/logs/failover-simulations-2026-12.md#first-advertisement-after-route-installation)
    before the first policy advertisement. Check host receipt separately.
    If the automatic address under the Ethernet /64 is duplicated, `lab status`
    reports the conflict. The router releases its own address and retries after
@@ -1117,7 +1117,7 @@ python3 tools/factory_transition.py "$CANDIDATE" private/four-flash \
 ```
 
 Use the independently recorded qualification digest for the selected
-candidate. The [automatic return preflight](ROADMAP.md#automatic-return-preflight-on-december-23)
+candidate. The [automatic return preflight](docs/logs/roadmap-2026-12.md#automatic-return-preflight-on-december-23)
 lists the report digest for `02ecd1d`.
 
 For each of `s3`, `waveshare`, `mp10` and `p4`, the installation directory

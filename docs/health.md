@@ -1635,14 +1635,14 @@ A missing pair fails the requested timing check. A positive
 `rio.gap_us` means local output preceded route installation. A negative
 value means installation came first. Preserve an independent tap to
 establish when the host received the advertisement and which gateway
-carried each probe. See the [first-probe experiment](../FAILOVER-PLAN.md#first-probe-after-route-advertisement).
+carried each probe. See the [first-probe experiment](../docs/logs/failover-simulations-2026-12.md#first-probe-after-route-advertisement).
 
 On the experimental Backbone TMF build, expect `gap_us <= 0` for the
 first matching announcement after manager startup. Record elapsed time
-to advertisement as well. The [startup check](../FAILOVER-PLAN.md#first-advertisement-after-route-installation)
+to advertisement as well. The [startup check](../docs/logs/failover-simulations-2026-12.md#first-advertisement-after-route-installation)
 can add several seconds while the manager waits to evaluate policy again.
-The check repeats after a [synchronous enqueue failure](../FAILOVER-PLAN.md#failure-to-enqueue-the-first-advertisement).
-If the queue accepts the packet but [local output fails](../FAILOVER-PLAN.md#local-output-failure-after-successful-enqueue),
+The check repeats after a [synchronous enqueue failure](../docs/logs/failover-simulations-2026-12.md#failure-to-enqueue-the-first-advertisement).
+If the queue accepts the packet but [local output fails](../docs/logs/failover-simulations-2026-12.md#local-output-failure-after-successful-enqueue),
 the timing pair can remain unavailable until a refresh succeeds. The
 manager rechecks readiness at the normal refresh time until lwIP reports
 successful local output of a matching positive multicast /64. A manager

@@ -117,10 +117,10 @@ for suffix in "" -fast-nud -bbr -usb-recovery -esp-router; do
     objects=()
     for src in "${sources[@]}"; do
         obj="build-host/${src##*/}.o"
-        cc -std=gnu11 "${flags[@]}" "${stack_flags[@]}" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "$obj"
+        cc -std=gnu11 "${flags[@]}" ${stack_flags[@]+"${stack_flags[@]}"} -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "$obj"
         objects+=("$obj")
     done
-    cc -std=gnu11 "${stack_flags[@]}" "${includes[@]}" "${objects[@]}" "$lwip/src/netif/ethernet.c" \
+    cc -std=gnu11 ${stack_flags[@]+"${stack_flags[@]}"} "${includes[@]}" "${objects[@]}" "$lwip/src/netif/ethernet.c" \
         "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
         "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
     build-host/transit | tee "build-host/transit$suffix.log"
