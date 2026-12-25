@@ -2710,6 +2710,43 @@ static void late_neighbor_retry_test(void)
     puts("PASS  late neighbor recovery fits both OMR retries inside the original election window");
 }
 
+static void second_partition_during_election_test(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(110000);
+    step(113000);
+    assert(partition.qualified_router && lab_auto_ready() && !rx->count);
+    unsigned held = token, releases = delivered, attempts = retries;
+    role = OT_DEVICE_ROLE_LEADER;
+    neighbor = false;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(step(113100) == 100 && token == held + 1 && token != handled);
+    assert(partition.election_until_ms == 118000 && partition.retry_until_ms == 118000);
+
+    // The leader changes partitions again while the first hold is live.
+    // Even an immediately usable neighbor now requires fresh qualification.
+    now = 113500;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(!partition.election_until_ms && !partition.retry_until_ms && !lab_auto_ready());
+    assert(token == held + 1 && lab_route(thread_prefix) == OTHER);
+    neighbor = true;
+    step(now);
+    assert(token == handled && !last_deadline && !lab_auto_ready());
+    step(116499);
+    assert(!lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    step(116500);
+    assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+    step(118000);
+    assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+    assert(token == held + 1 && delivered == releases && retries == attempts);
+    infra_stop();
+    puts("PASS  second partition change cancels election hold and requalifies without stale retries");
+}
+
 // Advance the worker's deterministic clock over seven days, straddling
 // UINT32_MAX milliseconds. No wall-clock waits, devices or radio traffic.
 static void recovery_cycles(void)
@@ -4176,6 +4213,7 @@ int main(void)
     missed_thread_tests();
     election_dad_tests();
     late_neighbor_retry_test();
+    second_partition_during_election_test();
     missed_link_and_thread_tests();
     recovery_cycles();
     withdrawal_tests();

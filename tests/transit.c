@@ -1263,6 +1263,7 @@ struct fifo_frame {
 
 static struct fifo_frame fifo_log[8];
 static unsigned fifo_count, fifo_advance_ms;
+static bool fifo_reconnect;
 
 static void reset_fifo_log(void)
 {
@@ -1296,6 +1297,12 @@ static err_t capture_fifo(struct netif *out, struct pbuf *p, const ip6_addr_t *d
     f->tail = pbuf_get_at(p, p->tot_len - 1);
     f->dst = *dst;
     clock_ms += fifo_advance_ms;
+    if (fifo_reconnect) {
+        fifo_reconnect = false;
+        assert(out == &ot && f->type == 128);
+        lab_link_down();
+        lab_auto_routes(lab_generation(), (const uint8_t *)src_ip.addr, (const uint8_t *)dst_ip.addr);
+    }
     return ERR_OK;
 }
 
@@ -1680,11 +1687,28 @@ static void test_promotion_fifo(void)
     }
     puts("PASS  promotion deadline rechecked between queued packets");
 
+    // Reconnect during the first output, before the next packet leaves
+    // the same batch. The new session uses the same two prefixes.
+    reset_fifo_log();
+    stats = lab_hold_stats();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 93, host_text, peer_text);
+    inject_seq(&eth, 64, 94, host_text, peer_text);
+    assert(!fifo_count && lab_hold_stats().enqueued == stats.enqueued + 2);
+    fifo_reconnect = true;
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
+    assert(!fifo_reconnect && fifo_count == 1 && fifo_log[0].seq == 93);
+    assert(lab_hold_stats().reinjected == stats.reinjected + 1);
+    assert(lab_hold_stats().cancelled == stats.cancelled + 1);
+    inject_seq(&eth, 64, 95, host_text, peer_text);
+    assert(fifo_count == 2 && fifo_log[1].seq == 95 && fifo_log[1].ttl == 63);
+    puts("PASS  reconnect during promotion drain cancels the remaining old request");
+
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     stats = lab_hold_stats();
     assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
-    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 17);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 18);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 
