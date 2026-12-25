@@ -32,6 +32,8 @@ def header(board):
             if value != "n":
                 flags[key] = "1" if value == "y" else value
     flags["ESPTOOLPY_FLASHSIZE"] = '"8MB"' if board == "s3" else '"16MB"'
+    flags.update(PARTITION_TABLE_FILENAME='"partitions.csv"', PARTITION_TABLE_CUSTOM_FILENAME='"partitions.csv"',
+                 PARTITION_TABLE_OFFSET="0x8000", PARTITION_TABLE_CUSTOM=1, PARTITION_TABLE_MD5=1)
     if board == "p4":
         flags.update(P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
                      P4_ZBT2_CDC_INTERFACE=0, P4_ZBT2_BAUDRATE=460800)
@@ -228,10 +230,10 @@ class Transition(unittest.TestCase):
             transition.compare(self.root, candidate, self.evidence, readback, report_sha256="0"*64)
         pin = transition.digest(logs / "report.json")
 
-        def compare(directory=None):
+        def compare(directory=None, expected=pin):
             with patch.object(transition, "git", side_effect=["c"*40, ""]), patch.object(transition, "check_p4_stage"):
-                result = transition.compare(self.root, candidate, self.evidence, directory)
-                self.assertEqual(result["report_sha256"], pin)
+                result = transition.compare(self.root, candidate, self.evidence, directory, report_sha256=expected)
+                self.assertEqual(result["report_sha256"], expected)
                 return result["boards"]
 
         self.assertTrue(all(not r["readback_checked"] and r["readback_slot_sha256"] is None
@@ -270,6 +272,10 @@ class Transition(unittest.TestCase):
         # defaults must still rule out another host's wiring or driver.
         wrong_uart = header("mp10").replace("LAB_RCP_RX 18", "LAB_RCP_RX 17").replace("LAB_RCP_TX 17", "LAB_RCP_TX 18")
         for board, bad, link in (
+            ("mp10", header("mp10").replace("partitions.csv", "partitions-ota.csv", 1), LINKS["mp10"]),
+            ("waveshare", header("waveshare").replace("0x8000", "0x9000"), LINKS["waveshare"]),
+            ("p4", header("p4") + "#define CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK 1\n", LINKS["p4"]),
+            ("s3", header("s3").replace("PARTITION_TABLE_MD5 1", "PARTITION_TABLE_MD5 0"), LINKS["s3"]),
             ("s3", header("s3") + "#define CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM 1\n", LINKS["s3"]),
             ("p4", header("p4") + "#define CONFIG_OPENTHREAD_RADIO_SPINEL_UART 1\n", LINKS["p4"]),
             ("mp10", header("mp10").replace("ETH_USE_SPI_ETHERNET 1", "ETH_USE_SPI_ETHERNET 0"), LINKS["mp10"]),
@@ -298,7 +304,7 @@ class Transition(unittest.TestCase):
             row["inputs"]["config/sdkconfig.h"] = transition.digest(config)
             (logs / "report.json").write_text(json.dumps(altered))
             with self.subTest(board=board, source="candidate"), self.assertRaises((ValueError, SystemExit)):
-                compare()
+                compare(expected=transition.digest(logs / "report.json"))
             config.write_text(header(board))
             (logs / "report.json").write_text(json.dumps(report))
         with self.assertRaisesRegex(ValueError, "reused"):

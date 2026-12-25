@@ -731,8 +731,18 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
     return elf_digest
 
 
-def verify_settings(layout, flags, boot, names):
+def verify_partition_settings(layout, component, config):
     csv = '"partitions-ota.csv"' if layout == "ota" else '"partitions.csv"'
+    if "BOOTLOADER_APP_ANTI_ROLLBACK" in config:
+        raise SystemExit(f"Unexpected eFuse anti-rollback in {component}")
+    if (config.get("PARTITION_TABLE_FILENAME") != csv or
+            config.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or
+            config.get("PARTITION_TABLE_OFFSET") != "0x8000" or
+            config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
+        raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
+
+
+def verify_settings(layout, flags, boot, names):
     for component, config in (("application", flags), ("bootloader", boot)):
         if flags.get("IDF_TARGET") == '"esp32p4"':
             expected = {
@@ -745,13 +755,7 @@ def verify_settings(layout, flags, boot, names):
             for key, value in expected.items():
                 if config.get(key) != value:
                     raise SystemExit(f"Pre-v3 P4 {component} requires {key}={value}")
-        if "BOOTLOADER_APP_ANTI_ROLLBACK" in config:
-            raise SystemExit(f"Unexpected eFuse anti-rollback in {component}")
-        if (config.get("PARTITION_TABLE_FILENAME") != csv or
-                config.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or
-                config.get("PARTITION_TABLE_OFFSET") != "0x8000" or
-                config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
-            raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
+        verify_partition_settings(layout, component, config)
         if layout == "ota" and "BOOTLOADER_COMPILE_TIME_DATE" in config:
             raise SystemExit(f"OTA {component} must disable the bootloader timestamp")
         if layout == "ota" and (config.get("BOOTLOADER_APP_ROLLBACK") != "1" or

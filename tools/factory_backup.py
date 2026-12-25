@@ -28,11 +28,13 @@ def chip(board):
     return ("ESP32-P4", 18, 0x2000) if board == "p4" else ("ESP32-S3", 9, 0)
 
 
-def inventory(installation):
-    """Read the two matching base MAC observations in each successful read-mac log."""
+def _identities(installation):
+    """Bind each verified base MAC to the exact bytes of its private log."""
     result = {}
+    seen = set()
     for board in PROFILES:
-        lines = regular(installation, board + ".ident.log").read_text().splitlines()
+        raw = regular(installation, board + ".ident.log").read_bytes()
+        lines = raw.decode("utf-8").splitlines()
         def fields(key):
             return [line.partition(":")[2].strip() for line in lines if line.startswith(key + ":")]
         family = fields("Chip type")
@@ -42,9 +44,15 @@ def inventory(installation):
                 and re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", macs[0]),
                 f"{board}: incomplete installation identity")
         mac = bytes.fromhex(macs[0].replace(":", ""))
-        require(any(mac) and not mac[0] & 1 and mac not in result.values(), "invalid or duplicate base MAC")
-        result[board] = mac
+        require(any(mac) and not mac[0] & 1 and mac not in seen, "invalid or duplicate base MAC")
+        seen.add(mac)
+        result[board] = mac, sha256(raw).hexdigest()
     return result
+
+
+def inventory(installation):
+    """Read the two matching base MAC observations in each successful read-mac log."""
+    return {board: mac for board, (mac, _) in _identities(installation).items()}
 
 
 def read_device(api, rom, board, expected_mac, table, image):
@@ -91,7 +99,7 @@ def collect(board, installation, directory, connect, *, root=ROOT):
             "use a separate private backup directory")
     for suffix in SUFFIXES:
         require(not os.path.lexists(directory / (board + suffix)), "backup path already used")
-    expected_mac = inventory(installation)[board]
+    expected_mac, identity_digest = _identities(installation)[board]
     image, elf, table = installed(root, installation, board)
     build = root / build_directory(board)
     status = regular(directory, board + ".status")
@@ -102,12 +110,16 @@ def collect(board, installation, directory, connect, *, root=ROOT):
     with connect() as rom:
         boot, slot = read_device(esptool, rom, board, expected_mac, table, image)
     require(digest(status) == status_digest, "status changed during collection")
+    require(digest(regular(installation, board + ".ident.log")) == identity_digest,
+            "installation identity changed during collection")
     slot_digest = sha256(slot).hexdigest()
     for suffix, data in zip(SUFFIXES[:-1], (table, boot, slot, (slot_digest + "\n").encode())):
         write(directory / (board + suffix), data)
     require(check_slot(directory, board, image) == (True, slot_digest), "backup verification failed")
     summary = receipt(board, build, elf, status_digest, slot_digest, boot, table)
-    write(directory / (board + ".backup.json"), (json.dumps(summary, sort_keys=True) + "\n").encode())
+    # Keep the identity binding out of console and API summaries.
+    private = dict(summary, identity_log_sha256=identity_digest)
+    write(directory / (board + ".backup.json"), (json.dumps(private, sort_keys=True) + "\n").encode())
     return summary
 
 
@@ -123,6 +135,10 @@ def receipt(board, build, elf, status_digest, slot_digest, boot, table):
 
 def review(board, installation, directory, *, root=ROOT):
     """Recompute the completed receipt from original artifacts and private readbacks."""
+    return _review(board, installation, directory, root, _identities(installation)[board][1])
+
+
+def _review(board, installation, directory, root, identity_digest):
     image, elf, table = installed(root, installation, board)
     build = root / build_directory(board)
     status = regular(directory, board + ".status")
@@ -135,7 +151,8 @@ def review(board, installation, directory, *, root=ROOT):
     boot = regular(directory, board + ".boot.bin").read_bytes()
     expected = receipt(board, build, elf, digest(status), slot_digest, boot, table)
     saved = json.loads(regular(directory, board + ".backup.json").read_text(), object_pairs_hook=unique_fields)
-    require(json.dumps(saved, sort_keys=True) == json.dumps(expected, sort_keys=True), "backup receipt mismatch")
+    private = dict(expected, identity_log_sha256=identity_digest)
+    require(json.dumps(saved, sort_keys=True) == json.dumps(private, sort_keys=True), "backup receipt mismatch")
     return expected
 
 
@@ -146,8 +163,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         installation = args.installation.resolve()
-        inventory(installation)
-        results = {board: review(board, installation, args.directory.resolve()) for board in PROFILES}
+        identities = _identities(installation)
+        results = {board: _review(board, installation, args.directory.resolve(), ROOT, log_digest)
+                   for board, (_, log_digest) in identities.items()}
     except (ValueError, OSError, LayoutError, SystemExit, KeyError, RecursionError):
         parser.error("Cannot verify complete factory backups")
     print(json.dumps(results, sort_keys=True, indent=2))

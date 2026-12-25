@@ -1,5 +1,8 @@
 """No serial access. Exercise attended backup against a simulated ROM and flash."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import json
 from pathlib import Path
 from runpy import run_path
 import sys
@@ -130,6 +133,78 @@ class Backup(unittest.TestCase):
                 self.collect()
             self.assertTrue(self.api.closed)
             self.assertEqual([p.name for p in self.output.iterdir()], ["mp10.status"])
+
+    def test_private_identity_binding(self):
+        f = self.fixture
+        log = f.evidence / "mp10.ident.log"
+        other = f.evidence / "waveshare.ident.log"
+        raw = log.read_bytes().replace(b"\n", b"\r\n")
+        log.write_bytes(raw)
+        fingerprint = sha256(raw).hexdigest()
+        summary = self.collect()
+        path = self.output / "mp10.backup.json"
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved, dict(summary, identity_log_sha256=fingerprint))
+        self.assertNotIn(fingerprint, json.dumps(summary))
+
+        def review():
+            return backup.review("mp10", f.evidence, self.output, root=f.root)
+
+        self.assertEqual(review(), summary)
+        # Each log remains individually valid, distinct and S3-family.
+        log.write_bytes(other.read_bytes())
+        other.write_bytes(raw)
+        self.assertEqual(backup.inventory(f.evidence)["mp10"], self.ids["waveshare"])
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            review()
+        other.write_bytes(log.read_bytes())
+        log.write_bytes(raw.replace(b"\r\n", b"\n"))
+        self.assertEqual(backup.inventory(f.evidence), self.ids)
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            review()
+        log.write_bytes(raw)
+        # A legacy receipt cannot establish the binding retrospectively.
+        path.write_text(json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            review()
+
+    def test_changed_identity_during_collection(self):
+        original = self.api.connect
+
+        @contextmanager
+        def connect():
+            with original() as rom:
+                yield rom
+            self.identity("mp10", 99)
+
+        with patch.object(self.api, "connect", connect), self.assertRaisesRegex(ValueError, "identity changed"):
+            self.collect()
+        self.assertEqual([p.name for p in self.output.iterdir()], ["mp10.status"])
+
+    def test_cli_keeps_identity_private(self):
+        f = self.fixture
+        summary = self.collect()
+        log = f.evidence / "mp10.ident.log"
+        fingerprint = sha256(log.read_bytes()).hexdigest()
+        # Run the actual CLI against the one complete simulated installation.
+        for changed in (False, True):
+            if changed:
+                self.identity("mp10", 99)
+            out, err = StringIO(), StringIO()
+            with patch.object(sys.modules["qualify"], "ROOT", f.root), \
+                    patch.object(sys.modules["fleet_endurance"], "PROFILES", {"mp10": "ch390"}), \
+                    patch.object(sys, "argv", ["factory_backup.py", str(f.evidence), str(self.output)]), \
+                    redirect_stdout(out), redirect_stderr(err):
+                if changed:
+                    with self.assertRaises(SystemExit) as failure:
+                        run_path(backup.__file__, run_name="__main__")
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertEqual(out.getvalue(), "")
+                else:
+                    run_path(backup.__file__, run_name="__main__")
+                    self.assertEqual(json.loads(out.getvalue()), {"mp10": summary})
+            for secret in ("02:00:00:", "identity_log_sha256", fingerprint, sha256(log.read_bytes()).hexdigest()):
+                self.assertNotIn(secret, out.getvalue() + err.getvalue())
 
     def test_wrong_target(self):
         for obj, key, bad in ((self.api.rom, "mac", self.ids["s3"]), (self.api.stub, "mac", self.ids["p4"]),

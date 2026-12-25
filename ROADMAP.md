@@ -55,6 +55,13 @@ differed only in timestamps and trailers. The historical backups
 predate the installed applications. Current full-slot readbacks and
 on-device bootloader verification remain open. No board was flashed.
 
+An offline recovery rehearsal used the four baseline binaries and
+candidate `043dab1` with simulated devices and identity logs. All four
+2 MiB slot backups passed review. Both the receipt and transition
+checks rejected a Waveshare slot substituted for MP10 with a recomputed
+checksum. Separate tests rejected swapped identity logs and inconsistent
+application partition settings. Physical rollback remains untested.
+
 The candidate replays included 48 handoffs, 48 cable trials, 24
 leader power cuts and returns, 48 discovery queries, synthetic Matter
 control across 12 ordered pairs and 577 health polls per board.

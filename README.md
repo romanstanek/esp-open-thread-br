@@ -1203,6 +1203,12 @@ The helper closes the loader without requesting an application restart.
 After each attempt, restore normal boot under supervision and check the
 running firmware, radio and intended routing state before continuing.
 
+The private receipt records the SHA-256 of the exact `BOARD.ident.log`
+used at collection. Keep the original bytes, including line endings.
+Offline review rejects a changed log or an older receipt missing
+`identity_log_sha256`. Keep older receipts as historical records.
+Adding a digest later cannot establish which log was used at collection.
+
 After all four reads, run both offline checks in the baseline checkout.
 
 ```bash
@@ -1218,6 +1224,19 @@ application-only installs left the existing bootloader in place. The
 second compares the installed and proposed application artifacts.
 Preserve separate records of board identity and collection time. Neither
 report can prove the files are fresh or authorize flashing.
+
+To rehearse both checks offline, run this from the baseline checkout
+with its four original builds and a retained clean candidate.
+
+```bash
+python3 -BE tests/factory_fleet.py --fleet "$CANDIDATE" \
+  --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
+
+The rehearsal uses local firmware binaries and temporary simulated
+devices, identities and status records. It checks all four full slots
+and tests whether both checks reject a Waveshare application in the
+MP10 slot even with a recomputed checksum. It opens no serial ports.
 
 ## Optional dual-slot build
 

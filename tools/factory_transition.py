@@ -16,7 +16,7 @@ from ota_layout import MB, LayoutError, check, parse
 from pair_preflight import MISSING_RADIO
 from qualify import ROOT, check_application, check_profile, digest, git
 from qualify_fleet import FLASH, LOGS, SCOPE, record, regular, require
-from verify import parse_uart_status, parse_usb_status, read_flags, verify_board_flags, verify_status
+from verify import parse_uart_status, parse_usb_status, read_flags, verify_board_flags, verify_partition_settings, verify_status
 
 
 def boot_difference(before, after):
@@ -41,7 +41,12 @@ def artifact(root, board, candidate):
     # pins and Ethernet chips. A matching status and header alone can be
     # self-consistent for the wrong board.
     regular(build, "config/sdkconfig.h")
-    verify_board_flags(board, read_flags(build))
+    flags = read_flags(build)
+    verify_board_flags(board, flags)
+    # A valid table read at 0x8000 cannot show which offset or layout
+    # the application was built to use. Historical installations retain
+    # the application header, not necessarily the bootloader header.
+    verify_partition_settings("factory", "application", flags)
     image = regular(build, FLASH[2]).read_bytes()
     elf = digest(regular(build, "open_br_ping.elf"))
     table = regular(build, FLASH[1]).read_bytes()
