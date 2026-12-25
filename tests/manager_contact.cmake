@@ -9,15 +9,18 @@ endif()
 file(READ "${mle_source}" mle_body)
 string(REPLACE "#include \"mle.hpp\"" "#include \"thread/mle.hpp\"" mle_body "${mle_body}")
 string(REPLACE "Error Mle::HandleAdvertisementOnFtd(" [=[
-extern "C" void OpenBrLeaderSeen(const void *, const otExtAddress *);
+extern "C" void OpenBrLeaderSeen(const void *, const otExtAddress *, bool, bool);
 Error Mle::HandleAdvertisementOnFtd(]=] mle_body "${mle_body}")
 string(REPLACE "        if (hasRouteTlv &&\n            ComparePartitions(" [=[
-        if (hasRouteTlv && IsLeader() && IsRouterRloc16(aSourceAddress) &&
-            RouterIdFromRloc16(aSourceAddress) == aLeaderData.GetLeaderRouterId())
+        if (hasRouteTlv && IsLeader() && IsValidRloc16(aSourceAddress) && IsRouterRloc16(aSourceAddress))
         {
             Mac::ExtAddress source;
             source.SetFromIid(aRxInfo.mMessageInfo.GetPeerAddr().GetIid());
-            OpenBrLeaderSeen(this, &source);
+            const uint8_t sender = RouterIdFromRloc16(aSourceAddress);
+            const uint8_t leader = aLeaderData.GetLeaderRouterId();
+            OpenBrLeaderSeen(this, &source, sender == leader,
+                             IsRouterIdValid(sender) && IsRouterIdValid(leader) &&
+                             routeTlvData.IsAllocated(sender) && routeTlvData.IsAllocated(leader));
         }
         if (hasRouteTlv &&
             ComparePartitions(]=] mle_body "${mle_body}")

@@ -303,7 +303,9 @@ int main(int argc, char **argv)
             transit = argv[++i];
 #ifdef OPENBR_CONTACT
             if (!strcmp(transit, "leader-proof-119") || !strcmp(transit, "leader-proof-130") ||
-                !strcmp(transit, "leader-proof-135") || !strcmp(transit, "leader-proof-150")) continue;
+                !strcmp(transit, "leader-proof-135") || !strcmp(transit, "leader-proof-150") ||
+                !strcmp(transit, "leader-foreign-119") || !strcmp(transit, "leader-foreign-130") ||
+                !strcmp(transit, "leader-foreign-135") || !strcmp(transit, "leader-foreign-150")) continue;
 #endif
             VerifyOrQuit(!strcmp(transit, "keep") || !strcmp(transit, "withdraw") ||
                          !strcmp(transit, "staged") || !strcmp(transit, "promote") ||

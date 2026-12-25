@@ -3,7 +3,7 @@
 struct GatewayContact
 {
     otNeighborInfo prior{};
-    bool pinned = false, continuous = false;
+    bool pinned = false, continuous = false, foreign = false;
     unsigned origin = 0, advertised = 0;
     uint16_t attempts = 0;
 
@@ -75,10 +75,13 @@ struct GatewayContact
 #ifdef OPENBR_CONTACT
 static Mle::Mle *receiver;
 static GatewayContact *observed;
-extern "C" void OpenBrLeaderSeen(const void *owner, const otExtAddress *sender)
+extern "C" void OpenBrLeaderSeen(const void *owner, const otExtAddress *sender, bool leader, bool allocated)
 {
-    if (owner == receiver && observed && observed->pinned &&
-        !memcmp(&observed->prior.mExtAddress, sender, sizeof(*sender)))
+    if (owner != receiver || !observed || !observed->pinned || !allocated) return;
+    const bool pinned = !memcmp(&observed->prior.mExtAddress, sender, sizeof(*sender));
+    if (observed->foreign)
+        printf("foreign_router ms=%u pinned=%d leader=%d\n", Now() - observed->origin, pinned, leader);
+    if (observed->foreign || (pinned && leader))
     {
         observed->advertised = Now();
         printf("contact_advert ms=%u\n", observed->advertised - observed->origin);

@@ -3787,6 +3787,44 @@ An advertisement alone cannot establish bidirectional connectivity or
 predict which partition OpenThread will prefer. The observer lives only
 in the build tree. No SDK source, device policy or physical result changed.
 
+### Hearing another router during reunion
+
+On 24 December, [the same Nexus comparison](tests/manager_contact.py)
+ran passive, direct and any-router arms on each of 100 seeds for every
+gap and timer profile. Both active arms now check the router locator and
+require the route mask to contain the sender and advertised leader IDs.
+The direct results above reproduced. The any-router arm accepts a
+different partition's router even when the sender is not the pinned
+gateway. All other timing, role and attachment guards remain in place.
+
+| Gap | Any-router misses, board / default | Fewer misses than direct, seeds | Manager stopped, both profiles | Waiting for favored prefixes, both profiles |
+| --- | ---: | ---: | ---: | ---: |
+| 119 s | 7,443 / 8,265 | 0 | 13,682 | 1,897 |
+| 130 s | 3,098 / 2,625 | 2 | 4,694 | 883 |
+| 135 s | 459 / 397 | 5 | 229 | 572 |
+| 150 s | 793 / 832 | 6 | 552 | 988 |
+
+The broader rule reduced post-return misses from 24,697 to 23,912.
+Thirteen trials improved and none lost more replies. Seventeen replies
+took over one second, up from fifteen. The extended 119 s default
+window still missed 124 more. Of 326 cycles, 12 relied solely on
+nonleader advertisements and nine saw another leader without a direct
+observation of A in that poll. Replay confirmed A was a leader at
+observation time in every cycle. That check uses simulator history.
+B cannot infer A's identity or reachability from another router's
+partition-scoped ID. These results do not establish safety with an
+unrelated partition.
+
+For each missed probe the replay checks the routing manager state at
+send time. The harness denied 19,157 while A's manager was stopped and
+4,340 while it was running without both expected favored prefixes.
+Of the remaining probes, 414 never reached the peer and one reached it
+without a reply. These are simulated admission and delivery counts.
+At 150 s all 101 lossy runs without a cycle lacked a qualifying
+advertisement throughout. The next useful comparison is to separate
+time spent requalifying A from time waiting for prefix selection,
+preserving the guard against forwarding on an isolated partition.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

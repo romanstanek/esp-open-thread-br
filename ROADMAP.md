@@ -116,8 +116,10 @@ but missed other recoveries. No automatic interface cycle is enabled.
 
 Requiring a [fresh leader advertisement from the other gateway](FAILOVER-PLAN.md#recognizing-the-other-gateway-at-reunion)
 avoided premature cycles in 800 simulated comparisons. Post-return
-misses fell from 30,445 to 24,697 against passive controls. The remaining
-losses keep this approach experimental.
+misses fell from 30,445 to 24,697 against passive controls.
+[Accepting other routers' advertisements](FAILOVER-PLAN.md#hearing-another-router-during-reunion)
+reduced misses to 23,912, with 23,497 probes denied before forwarding
+was ready. This remains a simulation-only experiment.
 
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.

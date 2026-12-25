@@ -126,7 +126,7 @@ def compare_peer(checked, control, seed):
 
 def run_mode(build, seed, mode):
     log = build / "manager-return" / f"{seed}-{mode}.log"
-    binary = "openbr-manager-wire-contact" if mode.startswith("leader-proof-") else "openbr-manager-wire"
+    binary = "openbr-manager-wire-contact" if mode.startswith(("leader-proof-", "leader-foreign-")) else "openbr-manager-wire"
     with log.open("w") as out:
         result = subprocess.run(
             [build / binary, "--settle-ms", "10", "--network-id-timeout", "30",

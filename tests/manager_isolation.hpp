@@ -103,12 +103,14 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();
 #ifdef OPENBR_CONTACT
-    observer.proof = second && !strncmp(transit, "leader-proof-", 13);
+    observer.contact.foreign = second && !strncmp(transit, "leader-foreign-", 15);
+    observer.proof = observer.contact.foreign || (second && !strncmp(transit, "leader-proof-", 13));
     if (observer.proof)
     {
         receiver = &b.Get<Mle::Mle>();
         observed = &observer.contact;
         observed->origin = cut;
+        printf("contact_mode foreign=%d\n", observed->foreign);
     }
 #endif
     if (returning)
