@@ -182,6 +182,95 @@ static int select_slot(void)
     return index;
 }
 
+// Simulate loss of power during a sequential write to an erased sector.
+// Replay only persistent bytes, never the write's return path. The exact
+// record for each transition comes from the SDK, including the CRC bytes.
+static void prefix_resets(int baseline, esp_ota_img_states_t phase, bool erased_tail)
+{
+    uint8_t complete[sizeof(metadata)];
+    memcpy(complete, metadata, sizeof(complete));
+    unsigned off = candidate_sector * SPI_SEC_SIZE, other = SPI_SEC_SIZE - off;
+    int candidate = 1 - baseline;
+    assert(slot_state(candidate) == phase && slot_state(baseline) == ESP_OTA_IMG_VALID);
+    unsigned rewrites = 0, selected = 0;
+    for (unsigned n = 1; n < sizeof(esp_ota_select_entry_t); ++n) {
+        memset(metadata + off, 0xff, SPI_SEC_SIZE);
+        memcpy(metadata + off, complete + off, n);
+        // A write can already be complete if its last byte was erased.
+        bool identical = !memcmp(metadata + off, complete + off, SPI_SEC_SIZE);
+        assert(identical == (erased_tail && n == 31));
+        bool new_trial = identical && phase == ESP_OTA_IMG_NEW;
+        bool confirmed = identical && phase == ESP_OTA_IMG_VALID;
+        assert(select_slot() == (new_trial || confirmed ? candidate : baseline));
+        assert(!memcmp(metadata + other, complete + other, SPI_SEC_SIZE));
+        selected += new_trial || confirmed;
+        if (new_trial) assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
+        if (!identical && phase == ESP_OTA_IMG_PENDING_VERIFY && n >= 28) {
+            // The bootloader marks PENDING as ABORTED before validating
+            // the sequence CRC. An incomplete record remains unselectable.
+            esp_ota_select_entry_t entry;
+            memcpy(&entry, metadata + off, sizeof(entry));
+            assert(entry.ota_state == ESP_OTA_IMG_ABORTED && entry.crc != bootloader_common_ota_select_crc(&entry));
+            ++rewrites;
+        }
+        assert(select_slot() == (confirmed ? candidate : baseline));
+        assert(!memcmp(metadata + other, complete + other, SPI_SEC_SIZE));
+        assert(slot_state(baseline) == ESP_OTA_IMG_VALID);
+        esp_ota_img_states_t final = new_trial || phase == ESP_OTA_IMG_PENDING_VERIFY ? ESP_OTA_IMG_ABORTED : phase;
+        assert(slot_state(candidate) == (identical ? final : ESP_OTA_IMG_UNDEFINED));
+    }
+    assert(rewrites == (phase == ESP_OTA_IMG_PENDING_VERIFY ? 4u - erased_tail : 0u));
+    assert(selected == (unsigned)(erased_tail && (phase == ESP_OTA_IMG_NEW || phase == ESP_OTA_IMG_VALID)));
+    memcpy(metadata, complete, sizeof(metadata));
+}
+
+static void prefix_experiment(int baseline)
+{
+    uint8_t initial[sizeof(metadata)];
+    memcpy(initial, metadata, sizeof(initial));
+    unsigned prior = running;
+    int candidate = 1 - baseline;
+    running = baseline;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        // Also exercise the first later upgrade in this direction for which
+        // the most significant CRC byte already has its erased value.
+        unsigned off = candidate_sector * SPI_SEC_SIZE;
+        esp_ota_select_entry_t staged;
+        for (;;) {
+            assert(esp_rewrite_ota_data(ota_slots[candidate].subtype) == ESP_OK);
+            memcpy(&staged, metadata + off, sizeof(staged));
+            assert(staged.ota_state == ESP_OTA_IMG_NEW && staged.ota_seq <= 1000);
+            if (!pass || metadata[off + sizeof(staged) - 1] == 0xff) break;
+            for (int slot = candidate; ; slot = baseline) {
+                assert(select_slot() == slot);
+                running = slot;
+                assert(esp_ota_mark_app_valid_cancel_rollback() == ESP_OK);
+                if (slot == baseline) break;
+                assert(esp_rewrite_ota_data(ota_slots[baseline].subtype) == ESP_OK);
+            }
+        }
+        prefix_resets(baseline, ESP_OTA_IMG_NEW, pass);
+        assert(select_slot() == candidate);
+        running = candidate;
+        prefix_resets(baseline, ESP_OTA_IMG_PENDING_VERIFY, pass);
+        uint8_t pending[sizeof(metadata)];
+        memcpy(pending, metadata, sizeof(pending));
+        assert(esp_ota_mark_app_valid_cancel_rollback() == ESP_OK);
+        prefix_resets(baseline, ESP_OTA_IMG_VALID, pass);
+        memcpy(metadata, pending, sizeof(metadata));
+        assert(esp_ota_mark_app_invalid_rollback() == ESP_OK);
+        prefix_resets(baseline, ESP_OTA_IMG_INVALID, pass);
+        memcpy(metadata, pending, sizeof(metadata));
+        assert(select_slot() == baseline);
+        prefix_resets(baseline, ESP_OTA_IMG_ABORTED, pass);
+        printf("PASS  OTA prefix resets slot=%d sector=%u seq=%" PRIu32 " cases=155 complete=%u\n",
+               candidate, candidate_sector, staged.ota_seq, pass * 5);
+        memcpy(metadata, initial, sizeof(metadata));
+        running = baseline;
+    }
+    running = prior;
+}
+
 static void snapshot(const char *label)
 {
     if (!getenv("OPENBR_METADATA_FIXTURE")) return;
@@ -231,6 +320,7 @@ int main(int argc, char **argv)
     }
     uint8_t saved[SPI_SEC_SIZE];
     memcpy(saved, metadata + baseline_sector * SPI_SEC_SIZE, sizeof(saved));
+    if (CASE("confirm") && !getenv("OPENBR_METADATA_FIXTURE")) prefix_experiment(baseline);
     snapshot("before");
     assert(esp_rewrite_ota_data(ota_slots[candidate].subtype) == ESP_OK);
     assert(slot_state(candidate) == ESP_OTA_IMG_NEW);

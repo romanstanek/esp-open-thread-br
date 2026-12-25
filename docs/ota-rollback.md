@@ -320,6 +320,28 @@ The test restores its simulated availability before any further reset.
 These results do not establish unattended recovery for a missing fallback
 or an untracked image.
 
+### Interrupted metadata writes
+
+The harness writes the first 1 through 31 bytes of a 32-byte SDK record
+into an erased candidate sector. It runs selection twice from the
+resulting bytes. Both slots, both sector orders, two sequence families
+and five states (NEW, PENDING_VERIFY, VALID, INVALID and ABORTED) give
+1,240 cases. UART, USB and USB recovery each ran the same cases.
+
+* In 3,660 executions the partial write differed from the intended
+  record. Both selections returned to the baseline. In 84 of these
+  executions the selector rewrote PENDING_VERIFY as ABORTED before
+  checking the sequence CRC. The entry remained unselectable.
+* In 60 executions the 31-byte prefix matched the complete record.
+  At sequences 491 and 726 the last CRC byte equals the erased value
+  `0xff`. Twelve NEW entries selected the trial once and then reverted.
+  Twelve VALID entries selected the candidate twice. The other 36
+  selected the baseline twice.
+
+Every baseline sector stayed byte-for-byte unchanged. This RAM model
+excludes the interrupted call's return path, partial erasure,
+nonsequential flash programming and physical voltage changes.
+
 ## Bench acceptance still required
 
 Use a known-good fallback and record both slot identities. Test a healthy
