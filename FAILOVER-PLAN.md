@@ -4462,6 +4462,48 @@ Repeat with `python3 tests/relay_stream.py build-ot-radio` and
 The results measure simulated Thread delivery to the host callback.
 The Ethernet path and actual four-board handoff still need measurement.
 
+### Recovery before radio restoration
+
+A short outage can hide which router restored service. On 24 December,
+[paired Nexus runs](tests/relay_duration.py) kept the first handoff at
+four seconds and extended only the reverse isolation of B from four to
+twelve seconds. The simulator checked radio range in both directions.
+The checker matched all events up to the earlier restoration, including
+relay transmissions, and compared each trace to an uninstrumented run.
+Each row below covers 100 seeds per build and 36 primary probes per seed
+during the reverse handoff. Delay is the send time of the first probe
+answered through A during the longer isolation, relative to cut time.
+The simulator sent one probe per second.
+
+| Payload bytes | Cut at | B preference | Misses at 4 s | Misses at 12 s | First survivor probe |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 8 | 22 s | Medium | 529 | 536 | 4–6 s |
+| 8 | 24 s | Medium | 529 | 534 | 4–6 s |
+| 1,232 | 22 s | Medium | 153 | 153 | 1–3 s |
+| 1,232 | 24 s | Medium | 156 | 156 | 1–3 s |
+| 8 or 1,232, each | 22 or 24 s, each | Low | 0 | 0 | 0 s |
+
+In all twelve additional misses the relay recorded `NoRoute`. In the
+matched short outages B itself had received those replies after its
+radio returned. Total relay retry expiries stayed at 400 per small
+equal-preference row for either duration. A reply after restoration
+alone can therefore overstate recovery through the survivor. For
+physical acceptance, check the receiving gateway and timestamp before
+restoring the departing path. Keep existing lab safety limits intact.
+
+With B demoted at second 8, A received all 4,800 probes sent during
+the twelve-second cuts per build. Every arm delivered the first probe
+after restoration, all five rollback probes and the recheck at second
+71. For the later cut, radio restoration and preference clear both
+occurred at second 36, in that order. Fixed ingress through A and
+simulated host callbacks leave physical Ethernet routing untested.
+
+Run `python3 -B tests/relay_duration.py build-ot-return --seeds 100`
+and repeat with `build-ot-radio` after building both executables.
+The host suite runs three seeds by default. Seed one also checks 180
+altered traces across the eight configurations, including a fabricated
+receipt through B while still isolated.
+
 ### Firmware retry after clearing route preference
 
 The candidate automatic worker watches a low-to-medium transition on

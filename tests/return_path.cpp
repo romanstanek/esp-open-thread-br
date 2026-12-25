@@ -649,7 +649,7 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
 enum class Restore { None, DataFirst, AckFirst, Both };
 static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
                      Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false, RelayLoad load = RelayLoad::Off,
-                     unsigned streamCut = 0, bool rotate = false, unsigned payload = 0)
+                     unsigned streamCut = 0, bool rotate = false, unsigned payload = 0, unsigned reverseIsolation = 4)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -713,7 +713,8 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
             lost.SetPosition(0.0f, 0.0f);
             VerifyOrQuit(sim.GetNow().GetValue() - start == 72000 && next() == survivor);
             RelaySteering reverse(relay, live, lost, peer, true);
-            RunRelayStream(sim, relay, live, lost, peer, src, dst, reverse, next, streamCut, plan == Steer::Timed, payload, 42);
+            RunRelayStream(sim, relay, live, lost, peer, src, dst, reverse, next, streamCut,
+                           plan == Steer::Timed, payload, 42, reverseIsolation);
         }
         return;
     }
@@ -1120,10 +1121,14 @@ int main(int argc, char **argv)
             RunRelay(Loss::Preferred, 1000, Restore::Both, 5, Steer::Qualified, 0, true, load);
             return 0;
         }
-        if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--relay-stream") || !strcmp(argv[1], "--relay-rotate")))
+        if (argc >= 4 && (!strcmp(argv[1], "--relay-stream") || !strcmp(argv[1], "--relay-rotate")))
         {
+            const bool rotate = !strcmp(argv[1], "--relay-rotate");
+            const bool longer = rotate && !strcmp(argv[argc - 1], "--isolate-12");
+            const int count = argc - int(longer);
+            if (count != 4 && count != 5) return 2;
             unsigned payload = 0;
-            if (argc == 5)
+            if (count == 5)
             {
                 if (!strcmp(argv[4], "1232")) payload = 1232;
                 else if (!strcmp(argv[4], "8")) payload = 8;
@@ -1133,7 +1138,7 @@ int main(int argc, char **argv)
                 (strcmp(argv[3], "22") && strcmp(argv[3], "24"))) return 2;
             RunRelay(Loss::Preferred, 1000, Restore::Both, 0,
                      !strcmp(argv[2], "low") ? Steer::Timed : Steer::Equal, 0, true, RelayLoad::Off,
-                     !strcmp(argv[3], "22") ? 22 : 24, !strcmp(argv[1], "--relay-rotate"), payload);
+                     !strcmp(argv[3], "22") ? 22 : 24, rotate, payload, longer ? 12 : 4);
             return 0;
         }
         if (argc == 3 && (!strcmp(argv[1], "--relay-steer") || !strcmp(argv[1], "--relay-manager")))

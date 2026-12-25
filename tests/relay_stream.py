@@ -21,13 +21,15 @@ class Metrics(NamedTuple):
     redirected: bool
 
 
-def check(stock, traced, mode, cut, *, offset=0, payload=0):
+def check(stock, traced, mode, cut, *, offset=0, payload=0, isolation=4, observations=None):
     low = mode == "low"
+    restore = cut + isolation
     records = [line for line in traced.splitlines() if line.startswith(
         ("stream ", "steering ", "radio ", "forward ", "finish ", "receipt "))]
     require([line for line in traced.splitlines() if not line.startswith(("forward ", "finish "))]
             == stock.splitlines(), "instrumentation changed delivery")
-    header = re.fullmatch(r"stream original=(\w{4}) alternate=(\w{4}) relay=(\w{4}) peer=(\w{4}) "
+    header = re.fullmatch(r"stream original=([0-9a-f]{4}) alternate=([0-9a-f]{4}) "
+                          r"relay=([0-9a-f]{4}) peer=([0-9a-f]{4}) "
                           fr"cut={cut} low={int(low)} start=(\d+) payload={payload}", records.pop(0))
     require(header and len(set(header.groups()[:4])) == 4, "topology")
     routers = header.groups()[:4]
@@ -38,6 +40,7 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
     # Compare whole transmissions, including any redirected replies.
     events = records.copy()
     losses, rtts, receivers = [], [], []
+    no_route = {}
     redirected = False
     full = payload == 1232
     retries = 0
@@ -65,7 +68,7 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
         if slot == 42:
             sample("end", 41)
         s = 71 if slot == 42 else slot - 1
-        if s in (cut, cut + 4):
+        if s in (cut, restore):
             require(records.pop(0) == f"radio ms={s * 1000} isolated={int(s == cut)}", "radio boundary")
         selected = sample("recheck" if slot == 42 else "send", s)
         i = slot + offset
@@ -82,8 +85,8 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
         if full and not low and s >= cut:
             # Fragments can exhaust the retry budget several times in
             # one slot, including while the next reply succeeds.
-            require(retries >= previous and retries >= 4, "fragment retry count")
-            if s >= cut + 4:
+            require(previous <= retries < 2**32 and retries >= 4, "fragment retry count")
+            if s >= restore:
                 require(retries == previous, "retry after restoration")
         else:
             require(retries == (0 if low else min(4, max(0, s - cut + 1))), "retry count")
@@ -95,7 +98,7 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
         if via:
             require(reached <= rtt < 1000, "reply outside peer window")
             retry_during_delivery |= retries > previous
-            if cut <= s < cut + 4:
+            if cut <= s < restore:
                 require(via == b, "receipt through isolated radio")
             if low:
                 require(via == (a if s < 8 else b) or s == 8, "unexpected receiver")
@@ -112,7 +115,7 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
                             f"{finish}{b} result=OK"]
             require(trace == expected, "gateway and transmission disagree")
         else:
-            require(not low and cut <= s < cut + 7 and rtt == -1, "unexpected loss")
+            require(not low and cut <= s < restore + 3 and rtt == -1, "unexpected loss")
             losses.append(s)
             # Only the fragment containing the ICMP header is traced.
             # Require its MAC failure on the first isolated full-size
@@ -125,10 +128,16 @@ def check(stock, traced, mode, cut, *, offset=0, payload=0):
                 indirect = [[f"{ingress}{a} prior={b} next={b} result=OK",
                              f"forward id={i} node={b} from={relay} dest={a} prior={prior} next=fffe result=NoRoute",
                              f"{finish}{b} result=OK"] for prior in (relay, "fffe")]
-                require(trace in direct + indirect, "missing post-restore drop")
+                require(trace in direct + indirect, "missing no-route drop")
+                no_route[s] = "relay" if trace in direct else "survivor"
     require(not records, "extra events")
     if not low:
         require(len(losses) >= (1 if full else 4) and losses == list(range(cut, cut + len(losses))), "loss window")
+    if observations is not None:
+        observations.update(losses=losses, retries=retries, no_route=no_route,
+                            original=[s for s, receiver in enumerate(receivers[:41]) if receiver == a],
+                            first_survivor=next((s for s in range(cut, restore) if receivers[s] == b), None),
+                            first_restored=next(s for s in range(restore, 41) if receivers[s]))
     identity = (routers, start, base, baseline)
     metrics = Metrics(len(losses), receivers[8] == b, max(rtts), receivers[-1] == b,
                       retries, retry_during_delivery, max(peer_times), redirected)
@@ -161,15 +170,17 @@ def negative_controls(stock, traced, mode, cut):
     raise ValueError("accepted missing relay leg")
 
 
-def rotated(stock, traced, mode, cut, *, payload=0):
+def rotated(stock, traced, mode, cut, *, payload=0, isolation=4, observations=None):
     def split(text):
         boundary = text.rindex("\nstream ")
         return text[:boundary], text[boundary + 1:]
 
     first_stock, second_stock = split(stock)
     first_trace, second_trace = split(traced)
-    initial, _, _ = check(first_stock, first_trace, "low", 22, payload=payload)
-    reverse, prefix, metrics = check(second_stock, second_trace, mode, cut, offset=42, payload=payload)
+    first, second = observations if observations is not None else (None, None)
+    initial, _, _ = check(first_stock, first_trace, "low", 22, payload=payload, observations=first)
+    reverse, prefix, metrics = check(second_stock, second_trace, mode, cut, offset=42, payload=payload,
+                                     isolation=isolation, observations=second)
     (a, b, relay, peer), start, version, _ = initial
     require(reverse[:3] == ((b, a, relay, peer), start + 72000, (version + 2) % 256),
             "rotation continuity")

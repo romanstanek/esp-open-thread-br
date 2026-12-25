@@ -68,6 +68,13 @@ lost 153 and 156 probes in the two simulated reverse cuts, versus 529
 each at 8 bytes. Relay retry expiries increased in aggregate. Demotion
 delivered all primary probes at both sizes and both timings.
 
+Extending the [simulated reverse cut](FAILOVER-PLAN.md#recovery-before-radio-restoration)
+to twelve seconds exposed twelve more small-probe losses with equal
+preferences. The returning gateway had received those replies in the
+four-second controls. Demoting it before isolation delivered all 4,800
+in-cut probes per build through the survivor. Physical acceptance still
+needs evidence of the reply path while the departing gateway is offline.
+
 In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
 a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned
@@ -199,10 +206,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 38 hours 45 minutes the four boards had 466 samples
-with no reported health issues. All 18,600 wired replies arrived through
-MP10, including three that took at least one second. Of 9,300 mesh
-probes, 9,299 returned. In round 2762 the P4 CLI
+zero-loss check. At 39 hours the four boards had 469 samples
+with no reported health issues. All 18,720 wired replies arrived through
+MP10, including three that took at least one second. Of 9,360 mesh
+probes, 9,359 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

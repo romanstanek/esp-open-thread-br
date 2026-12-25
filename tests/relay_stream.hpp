@@ -29,8 +29,11 @@ struct RelayPeer
 template <typename Lookup>
 static void RunRelayStream(Core &sim, Node &relay, Node &lost, Node &live, Node &peer,
                            const Ip6::Address &src, const Ip6::Address &dst, RelaySteering &steering,
-                           Lookup next, unsigned cut, bool low, unsigned payload, unsigned offset = 0)
+                           Lookup next, unsigned cut, bool low, unsigned payload, unsigned offset = 0,
+                           unsigned isolation = 4)
 {
+    const unsigned restore = cut + isolation;
+    VerifyOrQuit((isolation == 4 || (isolation == 12 && offset == 42)) && restore <= 36);
     RelayPeer probe{src, dst, payload};
     Ip6::Icmp::Handler handler(RelayPeer::Request, &probe);
     SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(handler));
@@ -66,7 +69,9 @@ static void RunRelayStream(Core &sim, Node &relay, Node &lost, Node &live, Node 
             relay.SetRadioRange(5.0f);
             lost.SetRadioRange(5.0f);
         }
-        if (s == cut + 4)
+        // The longest second cut ends at 36s. Restore both radios before
+        // clearing low preference and sending the probe on that same tick.
+        if (s == restore)
         {
             relay.SetRadioRange(100.0f);
             lost.SetRadioRange(100.0f);
@@ -76,13 +81,13 @@ static void RunRelayStream(Core &sim, Node &relay, Node &lost, Node &live, Node 
         if (s >= cut)
         {
             float distance = lost.GetPositionX() - relay.GetPositionX();
-            bool isolated = s < cut + 4;
+            bool isolated = s < restore;
             VerifyOrQuit(distance == 10.0f && lost.GetPositionY() == relay.GetPositionY() &&
                          lost.GetPositionZ() == relay.GetPositionZ());
             VerifyOrQuit((distance > lost.GetRadioRange()) == isolated &&
                          (distance > relay.GetRadioRange()) == isolated);
         }
-        if (s == cut || s == cut + 4)
+        if (s == cut || s == restore)
             printf("radio ms=%u isolated=%u\n", now - start, unsigned(s == cut));
         for (Node *node : {&live, &peer})
         {
