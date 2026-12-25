@@ -31,6 +31,33 @@ def check(*items, fault=FAULT, **kwargs):
 
 
 class Gap(unittest.TestCase):
+    def test_first_replacement_interruption(self):
+        key = "first_replacement_interruption_ns"
+        self.assertNotIn(key, check(BASE, RETURN))
+
+        def interruption(*items, **kwargs):
+            return check(BASE, *items, track_interruption=True, **kwargs)[key]
+
+        short = publication(NEW, ttl=2, second=130)
+        tail = publication(OLD, ttl=0, second=135)
+        early = publication(NEW, second=131)
+        goodbye = publication(NEW, (3,), ttl=0, second=131)
+        self.assertIsNone(interruption(short))  # Expiry beyond the capture.
+        self.assertIsNone(interruption(short, early, tail))
+        self.assertEqual(interruption(short, tail), 22 * SECOND)
+        for refresh in (132, 133):
+            later = publication(NEW, second=refresh)
+            self.assertEqual(interruption(short, later), 22 * SECOND)
+            self.assertEqual(interruption(short, goodbye, later), 21 * SECOND)
+        # A coherent edit stays live even when the old value is withdrawn
+        # at the same instant. A mixed version interrupts the complete set.
+        srv = publication(EDIT, (1,), second=131)
+        txt = publication(EDIT, (2,), second=131)
+        old = publication(NEW, (1, 2), ttl=0, second=131)
+        for changes in ((srv, old, txt), (old, txt, srv)):
+            self.assertIsNone(interruption(RETURN, *changes, **CHANGES))
+        self.assertEqual(interruption(RETURN, srv, publication(EDIT, (2,), second=132), **CHANGES), 21 * SECOND)
+
     def test_one_nanosecond_between_edits(self):
         srv = record(publication(EDIT, (1,))[16:], sec=135, frac=1)
         txt = record(publication(EDIT, (2,))[16:], sec=135, frac=2)

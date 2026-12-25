@@ -52,8 +52,9 @@ def multicast_records(batch):
 
 
 def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, *,
-           port=5540, updated_txt=None, updated_port=None, new_peer=None, echo_log=None, require_survivor=False):
-    """Return observations for one unambiguous publication and its replacement."""
+           port=5540, updated_txt=None, updated_port=None, new_peer=None, echo_log=None, require_survivor=False,
+           track_interruption=False):
+    """Report replacement timing and optionally its first interruption within the capture."""
     old, new, address = map(IPv6Address, (old_router, new_router, peer))
     require(type(fault_ns) is int and fault_ns > 0 and type(port) is int and 1 <= port <= 65535)
     require(old != new and all(a.is_link_local and a.scope_id is None for a in (old, new)))
@@ -96,6 +97,7 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
     initial = {}
     replacement = {}
     complete = updated = mixed = None
+    interruption = None
     seen_edits = set()
     checked = 0
 
@@ -168,16 +170,22 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
                 replacement[kind] = (offset + ttl * SECOND, value)
             elif kind in replacement and replacement[kind][1] == value:
                 del replacement[kind]
-        if len(replacement) == 4 and all(expiry > offset for expiry, _ in replacement.values()):
+        live = len(replacement) == 4 and all(expiry > offset for expiry, _ in replacement.values())
+        if live:
             applied = sum(replacement[kind][1] == value for kind, value in edits.items())
             if 0 < applied < len(edits):
                 if mixed is None:
                     mixed = offset
-                continue
-            if complete is None:
-                complete = offset
-            if updated is None and applied:
-                updated = offset
+                live = False
+            else:
+                if complete is None:
+                    complete = offset
+                if updated is None and applied:
+                    updated = offset
+        if track_interruption and complete is not None and (interruption is None or offset < interruption):
+            # Keep the earliest pending expiry until a strictly earlier batch
+            # refreshes it or breaks the set. A refresh at expiry is too late.
+            interruption = min(expiry for expiry, _ in replacement.values()) if live else offset
 
     check_requests_before(end + 1)
     require(checked == len(pairs), "incomplete echo replay")
@@ -193,6 +201,9 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
                 old_host_only_tail_ns=max(0, host_end - service_end),
                 first_mixed_replacement_ns=mixed,
                 first_complete_replacement_ns=complete, first_complete_updated_ns=updated)
+    if track_interruption:
+        result["first_replacement_interruption_ns"] = (
+            interruption if interruption is not None and interruption <= end - fault_ns else None)
     if pairs:
         request, reply = pairs[0]
         publication = updated if edits else complete

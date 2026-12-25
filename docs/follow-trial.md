@@ -70,6 +70,15 @@ python3 tools/follow_trial.py "$RUN/transition.pcap" "$RUN/survivor.jsonl" \
   "$OLD_PEER" "$NEW_PEER" --port 5540 > "$RUN/follow.json"
 ```
 
+Add `--through-final-poll` to check the replacement through the last
+status reply. Keep recording the tap through that reply. Once the four
+records first overlap, each must remain live through the reply. Refresh
+before expiry. An announcement at the expiry timestamp or after a
+goodbye cannot fill a gap. The replay reports
+`discovery.live_through_final_poll_ns` relative to the cut and records
+the first later interruption if the capture includes one. This checks
+advertised lifetimes only. Verify application delivery separately.
+
 A successful replay requires an initially empty armed server, one
 observed pending interval with both services off, one fresh socket open
 and a final single host and service. The backend remains bound while

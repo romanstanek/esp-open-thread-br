@@ -59,8 +59,10 @@ def status(text):
                 tx=(mdns[4], lwip[5]))
 
 
-def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt, peer, new_peer, *, port=5540):
-    gap = report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, port=port, new_peer=new_peer)
+def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt, peer, new_peer, *,
+           port=5540, through_final_poll=False):
+    gap = report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, port=port, new_peer=new_peer,
+                 track_interruption=through_final_poll)
     complete = gap["first_complete_replacement_ns"]
     require(complete is not None, "missing complete replacement")
     first_packet = fault_ns + min(r["first_replacement_ns"] for r in gap["records"].values())
@@ -137,6 +139,12 @@ def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt,
     upper = min(restarted[0]["end"], first_packet) - earliest
     require(first_packet > pending[-1]["start"] and lower < 4 * SECOND and upper > 2999 * MS,
             "inconsistent follow timing")
+    if through_final_poll:
+        require(fault_ns + gap["capture_end_ns"] >= previous["end"], "tap ends before final poll completion")
+        interruption = gap["first_replacement_interruption_ns"]
+        require(interruption is None or interruption > previous["end"] - fault_ns,
+                "replacement withdrawn or expired through final poll")
+        gap["live_through_final_poll_ns"] = previous["end"] - fault_ns
     return dict(scope="sampled survivor status and multicast replacement only", polls=count,
                 pending_polls=len(pending), pending_start_bounds_ns=[earliest-fault_ns, latest-fault_ns],
                 restart_bounds_ns=[pending[-1]["start"]-fault_ns, restarted[0]["end"]-fault_ns],
@@ -151,6 +159,8 @@ def main():
     for field in ("old_router", "new_router", "instance", "host", "txt", "peer", "new_peer"):
         parser.add_argument(field)
     parser.add_argument("--port", type=int, default=5540)
+    parser.add_argument("--through-final-poll", action="store_true",
+                        help="require uninterrupted replacement TTL coverage through the last status reply")
     args = vars(parser.parse_args())
     try:
         with open(args.pop("capture"), "rb") as stream, open(args.pop("status"), encoding="utf-8") as lines:

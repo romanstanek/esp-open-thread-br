@@ -41,11 +41,48 @@ mdns_follow=1 pending={pending}"""
     return rows
 
 
-def replay(rows, *items, args=ARGS):
-    return verify(capture(BEFORE, *(items or (AFTER,))), map(json.dumps, rows), *args)
+def replay(rows, *items, args=ARGS, **options):
+    return verify(capture(BEFORE, *(items or (AFTER,))), map(json.dumps, rows), *args, **options)
 
 
 class Follow(unittest.TestCase):
+    def test_live_through_final_poll(self):
+        rows = polls()
+        end = rows[-1][1]
+        tail = publication(NEW, ttl=0, second=118)
+        # The capture must cover the last reply. Later withdrawals do not affect it.
+        self.assertNotIn("live_through_final_poll_ns", replay(rows)["discovery"])
+        with self.assertRaisesRegex(ValueError, "tap ends"):
+            replay(rows, through_final_poll=True)
+        result = replay(rows, AFTER, tail, through_final_poll=True)
+        self.assertEqual(result["discovery"]["live_through_final_poll_ns"], end - ARGS[0])
+        for kind in range(4):
+            lost = publication(NEW, (kind,), ttl=0, second=117)
+            short = publication(NEW, (kind,), ttl=1, second=116)
+            rest = publication(NEW, tuple(i for i in range(4) if i != kind), second=116)
+            refresh = publication(NEW, (kind,), second=117)
+            for events in ((AFTER, lost), (rest, short), (rest, short, refresh)):
+                with self.subTest(kind=kind, count=len(events)):
+                    replay(rows, *events, tail)
+                    with self.assertRaisesRegex(ValueError, "replacement"):
+                        replay(rows, *events, tail, through_final_poll=True)
+
+        # Match the TTL boundary to the exact end of the last command.
+        rows[-1][1] = 118 * SECOND
+        short = publication(NEW, ttl=2, second=116)
+        marker = publication(OLD, ttl=0, second=118)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            replay(rows, short, marker, through_final_poll=True)
+        replay(rows, short, publication(NEW, second=117), marker, through_final_poll=True)
+        rows[-1][1] -= 1
+        replay(rows, short, marker, through_final_poll=True)
+
+        # A later reannouncement does not undo an observed gap.
+        rows.append([118 * SECOND, 118 * SECOND + MS, *rows[-1][2:]])
+        with self.assertRaisesRegex(ValueError, "withdrawn or expired"):
+            replay(rows, AFTER, publication(NEW, (3,), ttl=0, second=117),
+                   publication(NEW, second=118), publication(NEW, second=119), through_final_poll=True)
+
     def test_correlated_change(self):
         result = replay(polls())
         self.assertEqual(result["discovery"]["first_complete_replacement_ns"], 6 * SECOND)
@@ -193,6 +230,12 @@ class Follow(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2 if extra else 0)
                 for secret in (*ARGS[1:], tmp, "PRIVATE", "Traceback"):
                     self.assertNotIn(secret, proc.stdout + proc.stderr)
+            status.write_text(content)
+            strict = [*cmd, "--through-final-poll"]
+            self.assertEqual(subprocess.run(strict, capture_output=True).returncode, 2)
+            cap.write_bytes(capture(BEFORE, AFTER, publication(NEW, second=118)).getvalue())
+            result = json.loads(subprocess.check_output(strict))
+            self.assertEqual(result["discovery"]["live_through_final_poll_ns"], 7790 * MS)
 
 
 if __name__ == "__main__":
