@@ -47,7 +47,7 @@ if [[ $mdns == ON ]]; then
     cp boards/split_browse.cmake "$project/boards/"
 fi
 if [[ $btmf == ON ]]; then
-    cp boards/btmf.cmake boards/btmf_udp.cmake boards/first_ra.cmake boards/echo_reply.cmake "$project/boards/"
+    cp boards/btmf.cmake boards/btmf_udp.cmake boards/first_ra.cmake boards/echo_reply.cmake boards/echo_queue.cmake "$project/boards/"
 fi
 cp experiments/p4-router/p4.defaults "$project/boards/"
 grep -vE '^CONFIG_(ESP_CONSOLE_USB_SERIAL_JTAG|OPENTHREAD_RADIO_SPINEL_UART|OPENTHREAD_TASK_SIZE|ETH_USE_SPI_ETHERNET|ETHERNET_SPI_)' sdkconfig.defaults > "$project/sdkconfig.defaults"

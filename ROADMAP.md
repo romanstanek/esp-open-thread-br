@@ -239,10 +239,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 41 hours the four boards had 493 samples
-with no reported health issues. All 19,680 wired replies arrived through
-MP10, including three that took at least one second. Of 9,840 mesh
-probes, 9,839 returned. In round 2762 the P4 CLI
+zero-loss check. At 41 hours 15 minutes the four boards had 496 samples
+with no reported health issues. All 19,800 wired replies arrived through
+MP10, including three that took at least one second. Of 9,900 mesh
+probes, 9,899 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -273,6 +273,21 @@ notification was sufficient to drain ten messages when service resumed.
 Without any pending signal, two further sends failed to wake the full
 queue and the harness supplied a wake. Hardware queue behavior and
 the physical cause of the two losses remain unverified.
+
+The BTMF candidate now includes [`lab echoqueue`](docs/health.md#reading-the-host-echo-queue-on-a-candidate)
+for the next physical run. The command reads the last 32 host reply
+events without clearing them. All four incremental builds linked the
+instrumented SDK path. ELF SHA-256 prefixes were `d353fcda890241ff`
+(S3), `c7ffe9950fb3d88a` (Waveshare), `5365b98cfc6d6493` (MP10) and
+`4c60e0ff5f5be813` (P4). The 800 Nexus trials verified event order,
+queue outcomes and timing. Separate synthetic 48-hour replays passed
+with both the new builds and retained fleet `344a4d6`. The full host
+suite passed. A new MP10 BBR build without BTMF passed verification
+and excluded the queue diagnostic. The older baseline MP10 build lacks
+the current Spinel diagnostics and fails current verification.
+No board was flashed. Existing health captures lack these events.
+On the next candidate, capture the reply board's queue history alongside
+its OpenThread request history and the sender's reply history.
 
 The earlier host run passed the echo and failover checks, then stopped at
 the upstream pending-name assertion. The client drew 1,048 ms against

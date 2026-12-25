@@ -45,6 +45,6 @@ if(LAB_BBR)
 endif()
 
 if(LAB_BTMF)
-    target_sources(${COMPONENT_LIB} PRIVATE "btmf.c" "group.c" "group_tx.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "btmf.c" "group.c" "group_tx.c" "echo_queue.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_BTMF=1)
 endif()

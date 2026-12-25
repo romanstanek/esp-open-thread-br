@@ -8,6 +8,12 @@
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "../main/echo_metrics.h"
+#include "../main/echo_queue.h"
+
+extern "C" int64_t esp_timer_get_time(void)
+{
+    return int64_t(otPlatAlarmMilliGetNow()) * 1000;
+}
 #include "esp_echo_queue.h"
 
 using namespace ot;
@@ -465,6 +471,7 @@ static void HostEcho(Core &sim, Node &a, Node &b, const lab_echo_metrics &left, 
     }
     probe(Locator);
     otIp6SetReceiveCallback(ot, nullptr, nullptr);
+    if (queue) lab_echo_queue_print();
     puts(pressure ? "PASS  queue saturation and fresh ping after drain" :
          queue ? "PASS  retained lwIP response and fresh ping after missed queue notification" :
          lwip ? "PASS  locator-only OpenThread echo and lwIP output recovery" :

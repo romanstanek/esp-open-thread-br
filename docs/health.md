@@ -483,6 +483,63 @@ python3 tests/esp_echo_queue.py build-ot-return --seeds 100
 python3 tests/esp_echo_queue.py build-ot-radio --seeds 100
 ```
 
+#### Reading the host echo queue on a candidate
+
+On BTMF images built with queue instrumentation, run `lab echoqueue`
+on the **replying** board. Save the single line beginning with
+`echo_queue total=` separately from the normal health capture. Read it
+before a trial and promptly after a timeout. The command takes a
+snapshot without clearing it. Standard health polls do not collect
+this line. Legacy images lack the command.
+
+```sh
+python3 -B tools/echo_queue.py < private/echo-queue-line.txt
+```
+
+The firmware records direct IPv6 unicast ICMPv6 echo replies with
+code zero and 32 data bytes at the ESP Thread netif. The filter checks
+header shape and length. It does not recompute checksums or parse
+extension headers. The ring stores no addresses or packet contents.
+Each entry contains four hex digits of sequence, eight of boot-relative
+milliseconds modulo 2³² and a stage letter. The most recent 32 events
+appear oldest first. The total saturates at 2³²−1 and the ring keeps
+advancing. Readings from different boots cannot be combined.
+
+| Stage | What the SDK observed |
+| --- | --- |
+| `u` | The transmit queue was unavailable |
+| `a` | OpenThread message allocation failed |
+| `p` | Copying the reply into the message failed |
+| `f` | The queue was full and the new message was freed |
+| `w` | The queue took ownership but the notification failed |
+| `e` | The queue took ownership and the notification succeeded |
+| `q` | After dequeue, `otIp6Send` accepted the message |
+| `d` | After dequeue, OpenThread returned `OT_ERROR_DROP` |
+| `x` | After dequeue, OpenThread returned another error |
+
+For one retained `e → q` or `w → q` pair the decoder reports
+`submission_ms` from the end of the notification attempt to the return
+from `otIp6Send`. It excludes the initial task lock wait, lwIP processing
+and subsequent radio delivery. A missing or repeated stage, a reversed
+pair or a measured interval of at least 2³¹ ms leaves the estimate null.
+The calculation assumes no unseen clock periods. A lone admission
+cannot establish a stall. A failed attempt to signal remaining work
+after a dequeue error does not produce a new admission event.
+
+Check boot continuity, the command sequence and both boards' callback
+histories before interpreting the result. Other senders can reuse a
+sequence. A queued reply is no proof of delivery. The independent
+OpenThread handler's `s` result is compatible with all host stages.
+
+The Nexus queue trials use the same generated SDK hooks, firmware
+ring and decoder. They check the original order and simulated clock
+of every event. The single missed notification gave `w → q` at
+30,000 ms in all 200 trials. All 600 saturation trials recorded two
+`f` events and no submission for either rejected sequence. Separate
+host fault injection exercised all nine stages, including a failed
+drain notification. These tests do not establish physical timing or
+stack headroom on a board.
+
 #### Router neighbor history
 
 The FTD host registers one OpenThread neighbor table callback under

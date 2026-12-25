@@ -12,6 +12,8 @@ ot="$IDF_PATH/components/openthread/openthread"
 cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/policy.c -o build-host/test-policy
 build-host/test-policy
 sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+cc -std=c11 "${sanitize[@]}" -Wall -Wextra -Werror tests/echo_queue_ring.c -o build-host/echo-queue-ring
+python3 tests/echo_queue.py --ring build-host/echo-queue-ring
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners
 build-host/test-listeners
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/thread_listeners.c main/thread_listeners.c main/listeners.c -o build-host/test-thread-listeners

@@ -26,6 +26,9 @@ OT_NEXUS_SEED=1 "$build/openbr-echo-metrics" --host-echo > "$build/host-echo.log
 grep -Fx 'PASS  locator-only OpenThread echo and simulated host response' "$build/host-echo.log"
 python3 tests/host_echo_lwip.py "$build" --seeds 5
 python3 tests/esp_echo_queue.py "$build" --seeds 5
+cc -std=c11 -UNDEBUG -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -I"$build" tests/echo_queue_faults.c -o "$build/echo-queue-faults"
+"$build/echo-queue-faults"
 python3 tests/echo_timing_replay.py
 echo_seeds=(1 4 16 30 87)
 for seed in "${echo_seeds[@]}"; do

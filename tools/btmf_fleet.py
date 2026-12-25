@@ -8,7 +8,7 @@ import subprocess
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
 from restore_trial import status_boot_id
-from verify import echo_reply_project, first_ra_project, read_flags, verify
+from verify import echo_queue_project, echo_reply_project, first_ra_project, read_flags, verify
 
 
 def check_p4_stage(root, profile="btmf"):
@@ -30,6 +30,8 @@ def check_p4_stage(root, profile="btmf"):
         extras += ("boards/first_ra.cmake",)
     if profile == "btmf" and echo_reply_project(root):
         extras += ("boards/echo_reply.cmake",)
+    if profile == "btmf" and echo_queue_project(root):
+        extras += ("boards/echo_queue.cmake",)
     sources = {name: root / name for name in ("CMakeLists.txt", "partitions.csv", "sdkconfig.defaults",
                                              "main/CMakeLists.txt", *extras)}
     sources.update({"main/idf_component.yml": experiment / "idf_component.yml",

@@ -1010,6 +1010,7 @@ It runs the host tests, builds all four images and checks their logs
 and artifacts against one clean revision. New qualifications require
 echo sequence and millisecond timestamp fields,
 [local echo reply outcomes](docs/health.md#local-echo-reply-outcomes),
+[host echo queue diagnostics](docs/health.md#reading-the-host-echo-queue-on-a-candidate),
 [router neighbor history](docs/health.md#router-neighbor-history), the paired
 `mac_unknown` and `mac_sec` counters, the
 [active return trace](FAILOVER-PLAN.md#trace-replies-on-an-active-gateway) and all three

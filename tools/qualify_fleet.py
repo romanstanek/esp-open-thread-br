@@ -137,6 +137,8 @@ def qualify(idf):
                     f"{board}: missing router history in {name}")
             require(b" echo32_attempts=%lu echo32_outcomes=\0" in image,
                     f"{board}: missing echo reply outcomes in {name}")
+            require(b"\0echoqueue\0" in image and b"\0echo_queue total=%lu entries=%s\n\0" in image,
+                    f"{board}: missing host echo queue diagnostic in {name}")
             require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
             require(all(marker in image for marker in PATH_MARKERS), f"{board}: missing path trace in {name}")
             require(RETURN_MARKER in image, f"{board}: missing return trace in {name}")

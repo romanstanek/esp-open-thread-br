@@ -913,6 +913,68 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "echo reply source"):
                 check([unit])
 
+    @patch.object(verify_mod, "ECHO_QUEUE_SHA256", hashlib.sha256(b"queue observer").hexdigest())
+    def test_echo_queue_glue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            (project / "boards").mkdir()
+            build = project / "build-p4-btmf"
+            build.mkdir()
+            generated = build / "echo_queue_glue.c"
+            unit = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/src/esp_openthread_netif_glue.c"}
+            record = "00123456 T lab_echo_queue_record\n"
+            show = "00123478 T lab_echo_queue_print\n"
+            hooks = record + show
+
+            def check(rows, nm=hooks, enabled=True):
+                verify_mod.verify_echo_queue(build, json.dumps(rows), nm, enabled)
+
+            module = project / "boards/btmf.cmake"
+            module.write_text('include("echo_reply.cmake")\n')
+            self.assertFalse(verify_mod.echo_queue_project(project))
+            check([stock], "")
+            with self.assertRaisesRegex(SystemExit, "echo queue source"):
+                check([stock], record)
+            module.write_text('include("echo_queue.cmake")\n')
+            self.assertTrue(verify_mod.echo_queue_project(project))
+            check([stock], "", False)
+            with self.assertRaisesRegex(SystemExit, "echo queue source"):
+                check([stock], "")
+            with self.assertRaisesRegex(SystemExit, "echo queue source"):
+                check([unit])
+            generated.write_bytes(b"queue observer")
+            check([unit])
+            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/echo_queue_glue.c"}],
+                         [{"file": "/other.c", "command": "cc echo_queue_glue.c"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "echo queue source"):
+                    check(rows)
+            for line in (record, show):
+                for replacement in ("", line * 2, line.replace(" T ", " t "), line.replace(" T ", " D ")):
+                    with self.subTest(symbol=line, replacement=replacement), self.assertRaisesRegex(
+                            SystemExit, line.split()[-1]):
+                        check([unit], hooks.replace(line, replacement))
+            for rows, nm in (([stock], record), ([stock], show), ([unit], "")):
+                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
+                    check(rows, nm, False)
+            for enabled, row, nm in ((False, stock, ""), (True, unit, hooks)):
+                for name in ("esp_echo_queue.c", "esp_echo_glue.inc", "host_echo_lwip.c"):
+                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
+                        check([row, {"file": "/tests/" + name}], nm, enabled)
+                for name in ("echo_queue_start", "echo_queue_push", "echo_queue_depth", "echo_queue_wakes",
+                             "echo_queue_drain", "echo_queue_force_wake", "host_echo_lwip"):
+                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
+                        check([row], nm + f"00234567 t {name}\n", enabled)
+            generated.write_bytes(b"stale")
+            with self.assertRaisesRegex(SystemExit, "echo queue source digest"):
+                check([unit])
+            generated.unlink()
+            shared = project / "copy.c"
+            shared.write_bytes(b"queue observer")
+            generated.symlink_to(shared)
+            with self.assertRaisesRegex(SystemExit, "echo queue source"):
+                check([unit])
+
     @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
     def test_split_mdns_source(self):
         with tempfile.TemporaryDirectory() as tmp:
