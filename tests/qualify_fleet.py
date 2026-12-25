@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import qualify_fleet as fleet
+from soak_usb import FORMAT as USB_TIMING
 
 
 class FleetQualification(unittest.TestCase):
@@ -81,10 +82,12 @@ class FleetQualification(unittest.TestCase):
             board = name.removeprefix("btmf-")
             build = self.root / fleet.build_directory(board, btmf=True)
             for filename in ("open_br_ping.elf", "open_br_ping.bin"):
-                data = markers
+                data = markers + (b"timing\0" + USB_TIMING if board == "p4" else b"")
                 if omitted and omitted[:2] == (board, filename):
                     key = omitted[2].encode()
-                    if key == b"both":
+                    if key == b"timing":
+                        data = data.replace(b"\0timing\0", b"\0other\0")
+                    elif key == b"both":
                         data = data.partition(b" mac_unknown=")[0]
                     elif key == b"admission":
                         data = data.replace(fleet.ADMIT_MARKER, b"")
@@ -112,13 +115,15 @@ class FleetQualification(unittest.TestCase):
                         self.assertFalse((directory / "report.json").exists())
             for board in fleet.PROFILES:
                 for name in ("open_br_ping.elf", "open_br_ping.bin"):
+                    extra = ("timing", "usb_timing") if board == "p4" else ()
                     for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop", "return",
                                 "router_events", "router_log", "echo32_attempts", "echo32_outcomes",
-                                "echoqueue", "echo_queue", "fragtimeouts", "frag_timeouts"):
+                                "echoqueue", "echo_queue", "fragtimeouts", "frag_timeouts", *extra):
                         omitted = board, name, key
                         directory = self.root / f"missing-{board}-{name}-{key}"
                         with self.subTest(omitted=omitted), patch.object(fleet, "EVIDENCE", directory):
-                            error = {"admission": "admission trace", "peer": "path trace",
+                            error = {"timing": "USB write timing", "usb_timing": "USB write timing",
+                                     "admission": "admission trace", "peer": "path trace",
                                      "drop": "path trace", "return": "return trace",
                                      "router_events": "router history", "router_log": "router history",
                                      "fragtimeouts": "fragment timeout", "frag_timeouts": "fragment timeout",
