@@ -30,36 +30,3 @@ struct WeightedReplies
     }
 };
 
-#ifdef OPENBR_WEIGHT_RESTART
-extern "C" void lab_restart_queries(otInstance *instance);
-
-static void RestartWeightedQuery(Node &live, const Ip6::Address &dst)
-{
-    auto *instance = &live.GetInstance();
-    VerifyOrQuit(otThreadGetDeviceRole(instance) == OT_DEVICE_ROLE_LEADER);
-    // RestartAddressQueries affects both pending lists. Require exactly
-    // one restartable entry and match its entire EID, beyond the OMR /64.
-    auto pending = [&]() {
-        otCacheEntryIterator it{};
-        otCacheEntryInfo entry{}, target{};
-        otError status;
-        while ((status = otThreadGetNextCacheEntry(instance, &entry, &it)) == OT_ERROR_NONE)
-        {
-            if (entry.mState == OT_CACHE_ENTRY_STATE_CACHED || entry.mState == OT_CACHE_ENTRY_STATE_SNOOPED)
-                continue;
-            VerifyOrQuit(entry.mState == OT_CACHE_ENTRY_STATE_QUERY || entry.mState == OT_CACHE_ENTRY_STATE_RETRY_QUERY);
-            VerifyOrQuit(!target.mTimeout && entry.mTimeout && !entry.mRampDown && AsCoreType(&entry.mTarget) == dst);
-            target = entry;
-        }
-        VerifyOrQuit(status == OT_ERROR_NOT_FOUND && target.mTimeout);
-        return target;
-    };
-    const auto before = pending();
-    lab_restart_queries(instance);
-    const auto after = pending();
-    VerifyOrQuit(after.mState == OT_CACHE_ENTRY_STATE_QUERY && !after.mCanEvict &&
-                 after.mTimeout == OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT);
-    printf("weighted query_restart state=%u timeout_s=%u restarted_timeout_s=%u\n",
-           static_cast<unsigned>(before.mState), before.mTimeout, after.mTimeout);
-}
-#endif

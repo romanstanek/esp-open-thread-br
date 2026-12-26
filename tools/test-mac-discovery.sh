@@ -14,5 +14,4 @@ cc -std=c11 -Wall -Wextra -Werror tools/lan_publisher.c -framework SystemConfigu
     -framework CoreFoundation -o "$build/lan-publisher"
 python3 tests/mac_update.py "$build/lan-publisher"
 python3 tests/mac_reverse.py "$build"
-python3 tests/reverse_thread.py
 python3 tests/mac_lookup_restart.py "$build"

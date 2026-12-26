@@ -5,7 +5,7 @@
 #include <string.h>
 #include "openthread/instance.h"
 
-// Opt-in Ethernet mDNS socket binding for the SRP lab (LAB_SRP_MDNS=ON).
+// Ethernet mDNS socket binding for the SRP server, started from the console.
 // Implements OpenThread's otPlatMdns* socket platform so that the upstream
 // native mDNS module and SRP advertising proxy can announce Thread
 // registrations on Ethernet. No vendor mDNS library is involved.

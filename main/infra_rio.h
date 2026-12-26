@@ -66,7 +66,6 @@ static bool invalidating_ra(const uint8_t *data, unsigned len, const otIp6Prefix
     return found;
 }
 
-#ifdef LAB_BTMF
 // Odd while waiting for local output. Only the OT lock holder starts or
 // retires a generation. The TCP/IP thread may clear its pending bit.
 static atomic_uint initial_ra;
@@ -109,7 +108,6 @@ static bool retired_ra(const struct nd_message *msg)
     // from the same manager (possibly with withdrawals) is still queued.
     return msg->initial_ra && ((msg->initial_ra ^ atomic_load(&initial_ra)) & ~1u);
 }
-#endif
 
 enum { ND_UNBOUND, ND_STARTUP, ND_INSTALLED, ND_STOPPED };
 
@@ -139,9 +137,7 @@ static bool startup_output_allowed(const struct nd_message *msg)
 
 static bool route_output_allowed(const struct nd_message *msg)
 {
-#ifdef LAB_BTMF
     if (retired_ra(msg)) return false;
-#endif
     switch (msg->route_guard) {
     case ND_UNBOUND: return true;
     case ND_STARTUP: return startup_output_allowed(msg);
@@ -183,9 +179,7 @@ static const uint8_t *next_rio64(const struct nd_message *msg, unsigned *pos, bo
 
 static void observe_rio(const struct nd_message *msg)
 {
-#ifdef LAB_BTMF
     if (retired_ra(msg)) return;
-#endif
     int64_t sent_us = esp_timer_get_time();
     unsigned epoch = lab_discovery_epoch();
     if (msg->session != lab_generation()) return;
@@ -212,7 +206,6 @@ static void observe_rio(const struct nd_message *msg)
         while ((prefix = next_rio64(msg, &pos, &live)))
             if (!live && !memcmp(candidate, prefix, 8)) ambiguous = true;
     }
-#ifdef LAB_BTMF
     // A restart can reuse both prefixes and even the same route epoch.
     // Confirm the local send independently of any older timing pair.
     unsigned pending = msg->initial_ra;
@@ -221,7 +214,6 @@ static void observe_rio(const struct nd_message *msg)
         unsigned confirmed = pending & ~1u;
         atomic_compare_exchange_strong(&initial_ra, &pending, confirmed);
     }
-#endif
     if (ambiguous) {
         rio_clock.report.advertised_us = 0;
     } else if (candidate && (!rio_clock.report.advertised_us || memcmp(candidate, rio_clock.prefix, 8))) {

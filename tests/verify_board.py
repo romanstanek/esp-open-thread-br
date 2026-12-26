@@ -121,6 +121,29 @@ BTMF = ("lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_dr
         "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup")
 
 
+SERVICES = (
+    "otDnssdGetCounters", "lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
+    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost",
+    "otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
+    "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
+    "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve",
+    "mld_process_packet", "infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
+    "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released",
+    "lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
+    "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
+    "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState")
+WRAPPERS = ("otSrpServerSetAutoEnableMode", "otMdnsSetAutoEnableMode", "__wrap_otSrpServerSetEnabled",
+            "__wrap_otSrpServerSetAutoEnableMode", "__wrap_otMdnsSetAutoEnableMode")
+PROXIES = ("ot::Srp::AdvertisingProxy::Start()",
+           "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::UpdateState()")
+HOOKS = ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset", "lab_initial_ra_defer",
+         "lab_echo_outcome")
+DIAG = (*sorted(verify_mod.DIAG_COMMANDS), "lab_echo_queue_record", "lab_echo_queue_print",
+        "lab_frag_timeout_record", "lab_frag_timeout_print")
+GENERATED = [name for name, _, _ in verify_mod.PATCHED]
+DIAG_GENERATED = [name for name, _, _ in verify_mod.DIAG_PATCHED]
+
+
 class VerifyBoardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -141,7 +164,7 @@ class VerifyBoardTests(unittest.TestCase):
         self, tmp, *, board="s3", profile_text=None, ota=False, lab_ota=None,
         cache_overrides=None, drop_cache=(), flag_overrides=None, drop_flags=(),
         boot_flag_overrides=None, map_text="", ninja_text="", compile_commands=None,
-        drop_symbols=(), extra_symbols=(), ota_data=None, table_blob=None, app_bytes=None,
+        drop_symbols=(), extra_symbols=(), ota_data=None, table_blob=None, app_bytes=None, diag=False,
     ):
         base = Path(tmp).resolve()
         profile_root = None
@@ -169,7 +192,7 @@ class VerifyBoardTests(unittest.TestCase):
 
         chip = 5 if target == '"esp32c3"' else 9
         part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
-        flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
+        flags = {**BASE_REQUIRED_FLAGS, "LWIP_NETIF_LOOPBACK": "1", "IDF_TARGET": target, **profile_flags,
                  "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"),
                  "SOC_UART_HP_NUM": UART_HP_NUM.get(target, "3"), **part}
         if ota:
@@ -199,6 +222,8 @@ class VerifyBoardTests(unittest.TestCase):
             (build / sub).mkdir(parents=True)
 
         cache = {"CMAKE_NM": str(self.fake_nm), "LAB_BOARD": board}
+        if diag:
+            cache["LAB_DIAG"] = "ON"
         if lab_ota is not None:
             cache["LAB_OTA"] = lab_ota
         elif ota:
@@ -215,18 +240,25 @@ class VerifyBoardTests(unittest.TestCase):
         adapter = build / ("mp10_radio_spinel.cpp" if board == "mp10" else "esp_openthread_radio_spinel.cpp")
         adapter.touch()
         if compile_commands is None:
-            rows = [{"file": str(adapter)}]
-            if cache.get("LAB_SRP_MDNS") == "ON":
-                mdns = build / "split_mdns.cpp"
-                mdns.write_bytes(MDNS_SOURCE)
-                rows.append({"file": str(mdns)})
-                generated = build / "split_dnssd.cpp"
-                generated.write_text(SPLIT_SOURCE)
-                rows.append({"file": str(generated)})
+            transport = ROOT / "main/btmf.c"
+            if profile_root is not None:
+                # verify.py resolves main/ beside its own (patched) location.
+                transport = profile_root / "main/btmf.c"
+                transport.parent.mkdir()
+                transport.write_bytes((ROOT / "main/btmf.c").read_bytes())
+            rows = [{"file": str(adapter)}, {"file": str(transport)}]
+            for name in GENERATED + (DIAG_GENERATED if diag else []):
+                (build / name).write_bytes(name.encode())
+                rows.append({"file": str(build / name)})
+            (build / "btmf_udp6.cpp").touch()
+            rows.append({"file": str(build / "btmf_udp6.cpp")})
+            (build / "split_dnssd.cpp").write_text(SPLIT_SOURCE)
+            rows.append({"file": str(build / "split_dnssd.cpp")})
             compile_commands = json.dumps(rows)
         (build / "compile_commands.json").write_text(compile_commands)
 
-        symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
+        symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *SERVICES, *WRAPPERS, *PROXIES, *HOOKS, *BTMF,
+                   *(OTA_HOOKS if ota else ()), *(DIAG if diag else ())]
         symbols.extend(["lab_uart_reset_failed", "lab_uart_incompatible", "lab_uart_startup_exit", "otExitSetHandler",
                         "esp_openthread_set_compatibility_error_callback",
                         "esp_openthread_set_coprocessor_reset_failure_callback"])
@@ -260,12 +292,12 @@ class VerifyBoardTests(unittest.TestCase):
         (build / "flash_args").write_text(" ".join(options) + "\n" + "".join(f"{k} {v}\n" for k, v in ordered))
         return build, profile_root
 
-    def _run(self, build, profile_root=None, *, require_follow=False):
+    def _run(self, build, profile_root=None):
         buf = io.StringIO()
         cm = (patch.object(verify_mod, "__file__", str(profile_root / "tools/verify.py"))
               if profile_root is not None else contextlib.nullcontext())
         with cm, contextlib.redirect_stdout(buf):
-            verify_mod.verify(build, require_follow=require_follow)
+            verify_mod.verify(build)
         return buf.getvalue()
 
     def assert_pass(self, **kwargs):
@@ -371,61 +403,6 @@ class VerifyBoardTests(unittest.TestCase):
         for bad in (image(300, 399), image(low=1), image(high=399), image(mode=0), image(size_speed=0x4f)):
             with self.subTest(header=bad[:24]):
                 self.assertFalse(verify_mod.matches_board(bad, flags))
-
-    def test_p4_usb_recovery_isolated(self):
-        hook = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
-                "lab_usb_incompatible", "lab_usb_receive", "lab_usb_startup_exit",
-                "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen",
-                "otPlatRadioGetTransmitPower", "esp_openthread_platform_workflow_register",
-                "otExitSetHandler", "usb_rcp_supervise", "usb_rcp_recover", "esp_openthread_register_rcp_failure_handler",
-                "esp_openthread_set_compatibility_error_callback",
-                "esp_openthread_set_coprocessor_reset_failure_callback"}
-        enabled = {"LAB_BOARD": "p4", "LAB_USB_RECOVERY": "ON"}
-        verify_mod.verify_usb_recovery({"LAB_BOARD": "p4"}, set())
-        with contextlib.redirect_stdout(io.StringIO()):
-            verify_mod.verify_usb_recovery(enabled, hook)
-        for missing in hook:
-            with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
-                verify_mod.verify_usb_recovery(enabled, hook - {missing})
-        for mode in (None, "OFF"):
-            cache = {"LAB_BOARD": "p4"}
-            if mode is not None:
-                cache["LAB_USB_RECOVERY"] = mode
-            with self.assertRaisesRegex(SystemExit, "Unexpected USB recovery"):
-                verify_mod.verify_usb_recovery(cache, hook)
-        with self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
-            verify_mod.verify_usb_recovery(enabled, {"usb_rcp_recover"})
-        for option in ("LAB_OTA", "LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF"):
-            with self.subTest(option=option), self.assertRaisesRegex(SystemExit, "isolated P4"):
-                verify_mod.verify_usb_recovery({**enabled, option: "ON"}, hook)
-        self.assert_fail("Unexpected USB recovery", extra_symbols=hook)
-        self.assert_fail("isolated P4", cache_overrides={"LAB_USB_RECOVERY": "ON"}, extra_symbols=hook)
-        self.assert_fail("Invalid LAB_USB_RECOVERY", cache_overrides={"LAB_USB_RECOVERY": "maybe"})
-
-        combined = {**enabled, "LAB_OTA_RECOVERY": "ON", "LAB_OTA": "ON"}
-        trial = {"trial_usb_restart_allowed", "lab_usb_trial_ready"}
-        with contextlib.redirect_stdout(io.StringIO()):
-            verify_mod.verify_usb_recovery(combined, hook | trial)
-            verify_mod.verify_usb_recovery({**enabled, "LAB_OTA_RECOVERY": "OFF"}, hook)
-        for missing in hook | trial:
-            with self.subTest(combined_missing=missing), self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
-                verify_mod.verify_usb_recovery(combined, (hook | trial) - {missing})
-        for option in ("LAB_OTA", "LAB_USB_RECOVERY"):
-            with self.subTest(disabled=option), self.assertRaisesRegex(SystemExit, "requires both"):
-                verify_mod.verify_usb_recovery({**combined, option: "OFF"}, hook | trial)
-        for option in ("LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF"):
-            with self.subTest(conflict=option), self.assertRaisesRegex(SystemExit, "isolated P4"):
-                verify_mod.verify_usb_recovery({**combined, option: "ON"}, hook | trial)
-        with self.assertRaisesRegex(SystemExit, "isolated P4"):
-            verify_mod.verify_usb_recovery({**combined, "LAB_BOARD": "s3"}, hook | trial)
-        for mode in ("1", "YES", "maybe"):
-            with self.subTest(combined=mode), self.assertRaisesRegex(SystemExit, "Invalid LAB_OTA_RECOVERY"):
-                verify_mod.verify_usb_recovery({**combined, "LAB_OTA_RECOVERY": mode}, hook | trial)
-        for symbol in trial:
-            for profile in (enabled, {"LAB_BOARD": "p4", "LAB_OTA": "ON"}, {"LAB_BOARD": "p4"}):
-                with self.subTest(leaked=symbol, profile=profile), self.assertRaisesRegex(SystemExit, "Unexpected OTA USB"):
-                    verify_mod.verify_usb_recovery(profile, {symbol})
-            self.assert_fail("Unexpected OTA USB", ota=True, extra_symbols=(symbol,))
 
     def test_p4_status_requires_matching_usb_transport(self):
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
@@ -656,14 +633,55 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Missing pinned OpenThread AddressResolver", drop_symbols=(CXX_SYMBOLS[0],))
         self.assert_fail("Missing upstream router advertisement code", drop_symbols=(CXX_SYMBOLS[1],))
 
-    def test_btmf_isolation(self):
-        self.assert_fail("Invalid LAB_BTMF", cache_overrides={"LAB_BTMF": "maybe"})
-        self.assert_fail("LAB_BTMF requires LAB_BBR", cache_overrides={"LAB_BTMF": "ON"}, extra_symbols=BTMF)
+    def test_patched_sources(self):
+        for name, stock, hooks in verify_mod.PATCHED + verify_mod.DIAG_PATCHED:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                build, root = self.build_fixture(tmp, diag=True)
+                db = build / "compile_commands.json"
+                rows = json.loads(db.read_text())
+                unit = {"file": str(build / name)}
+                for bad in ([r for r in rows if r != unit], rows + [unit], rows + [{"file": "/sdk/" + stock}],
+                            [r for r in rows if r != unit] + [{"file": "/other/" + name}]):
+                    db.write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(SystemExit, "Expected only this build's " + name):
+                        self._run(build, root)
+                db.write_text(json.dumps(rows))
+                (build / name).unlink()
+                (build / name).symlink_to(ROOT / "main/btmf.c")
+                with self.assertRaisesRegex(SystemExit, "Expected only this build's " + name):
+                    self._run(build, root)
+            for hook in hooks:
+                self.assert_fail(f"Expected global {hook}", drop_symbols=(hook,), diag=True)
+                self.assert_fail(f"Expected global {hook}", extra_symbols=(hook,), diag=True)
+        self.assert_fail("host test code", extra_symbols=("lab_test_ra_fail",))
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp)
+            db = build / "compile_commands.json"
+            db.write_text(json.dumps(json.loads(db.read_text()) + [{"file": "/tests/nexus_reply.cpp"}]))
+            with self.assertRaisesRegex(SystemExit, "host test code"):
+                self._run(build, root)
+
+    def test_bench_recorders_follow_the_switch(self):
+        self.assertIn("bench recorders included", self.assert_pass(diag=True))
+        self.assertNotIn("bench recorders", self.assert_pass())
+        self.assert_fail("Invalid LAB_DIAG", cache_overrides={"LAB_DIAG": "maybe"})
+        for symbol in DIAG:
+            with self.subTest(symbol=symbol):
+                self.assert_fail("Unexpected bench recorders", extra_symbols=(symbol,))
+        for symbol in sorted(verify_mod.DIAG_COMMANDS):
+            with self.subTest(symbol=symbol):
+                self.assert_fail("Missing bench recorders", drop_symbols=(symbol,), diag=True)
+
+    def test_services_required(self):
+        for symbol in (*SERVICES, *WRAPPERS):
+            with self.subTest(symbol=symbol):
+                self.assert_fail(symbol, drop_symbols=(symbol,))
+        for symbol in PROXIES:
+            self.assert_fail("advertising proxy or DNS-SD discovery proxy", drop_symbols=(symbol,))
+        self.assert_fail("CONFIG_LWIP_NETIF_LOOPBACK", drop_flags=("LWIP_NETIF_LOOPBACK",))
         for symbol in BTMF:
             with self.subTest(symbol=symbol):
-                self.assert_fail("Unexpected Backbone TMF", extra_symbols=(symbol,))
-                with self.assertRaisesRegex(SystemExit, "Missing Backbone TMF.*" + symbol):
-                    verify_mod.verify_btmf(ROOT, "[]", set(BTMF) - {symbol}, "ON", "ON")
+                self.assert_fail("Missing Backbone TMF.*" + symbol, drop_symbols=(symbol,))
 
     def test_rollback_console_dependency(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -704,7 +722,7 @@ class VerifyBoardTests(unittest.TestCase):
             valid = [dispatch, transport]
 
             def check(rows):
-                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON")
+                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF))
 
             for rows in ([dispatch], [transport], valid + [dispatch], valid + [transport],
                          valid + [{"file": "/sdk/udp6.cpp"}], valid + [{"file": "/sdk/esp_openthread_udp.c"}],
@@ -719,35 +737,6 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(valid)
 
-    def test_retained_btmf_sources(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            build = root / "build-btmf-mp10"
-            build.mkdir()
-            generated = build / "btmf_udp6.cpp"
-            generated.touch()
-            transport = root / "main/btmf.c"
-            transport.parent.mkdir()
-            original = ROOT / "main/btmf.c"
-
-            def check(path, fleet=root):
-                rows = [{"file": str(item)} for item in (generated, path)]
-                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON", fleet_root=fleet)
-
-            transport.write_bytes(original.read_bytes())
-            check(transport)
-            with self.assertRaises(SystemExit):
-                check(original)
-            with self.assertRaises(SystemExit):
-                check(original, ROOT)
-            transport.write_bytes(b"changed")
-            with self.assertRaises(SystemExit):
-                check(transport)
-            transport.unlink()
-            transport.symlink_to(original)
-            with self.assertRaises(SystemExit):
-                check(transport)
-
     def test_p4_btmf_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp).resolve() / "build-p4-btmf"
@@ -760,7 +749,7 @@ class VerifyBoardTests(unittest.TestCase):
 
             def check(path, p4=True):
                 rows = [{"file": str(item)} for item in (dispatch, path)]
-                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON", p4=p4)
+                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), p4=p4)
 
             with self.assertRaises(SystemExit):
                 check(staged)
@@ -777,294 +766,6 @@ class VerifyBoardTests(unittest.TestCase):
             staged.symlink_to(source)
             with self.assertRaises(SystemExit):
                 check(staged)
-
-    @patch.object(verify_mod, "FIRST_RA_SHA256", hashlib.sha256(b"first policy gate").hexdigest())
-    def test_initial_ra_source_and_symbol(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            (project / "boards").mkdir()
-            build = project / "build-p4-btmf"
-            build.mkdir()
-            generated = build / "first_ra.cpp"
-            unit = {"file": generated.name, "directory": str(build)}
-            stock = {"file": "/sdk/src/core/border_router/routing_manager.cpp"}
-            ready = "00123456 T lab_initial_ra_ready\n"
-            unconfirmed = "00123478 T lab_initial_ra_unconfirmed\n"
-            reset = "0012349a T lab_initial_ra_reset\n"
-            defer = "001234aa T lab_initial_ra_defer\n"
-            hook = ready + unconfirmed + reset + defer
-
-            def check(rows, nm=hook, enabled=True):
-                verify_mod.verify_first_ra(build, json.dumps(rows), nm, enabled)
-
-            def reject_test_code(source, symbols, enabled):
-                for extra in ({"file": "/tests/stop_path.cpp"},
-                              {"file": "test_first_ra.cpp", "directory": str(build)}):
-                    with self.subTest(extra=extra, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
-                        check([source, extra], symbols, enabled)
-                for injected in ("lab_test_ra_fail", "lab_test_ra_drop", "lab_test_ra_defer"):
-                    for kind in ("T", "t", "D"):
-                        with self.subTest(injected=injected, kind=kind, enabled=enabled), self.assertRaisesRegex(
-                                SystemExit, "Nexus RA"):
-                            check([source], symbols + f"00234567 {kind} {injected}\n", enabled)
-
-            module = project / "boards/btmf.cmake"
-            module.write_text("# earlier release\n")
-            check([stock], "")
-            check([stock], "", False)
-            reject_test_code(stock, "", True)
-            reject_test_code(stock, "", False)
-            with self.assertRaises(SystemExit):
-                check([stock])
-            module.write_text('include("${CMAKE_CURRENT_LIST_DIR}/first_ra.cmake")\n')
-            with self.assertRaisesRegex(SystemExit, "initial RA source"):
-                check([stock], "")
-            with self.assertRaises(SystemExit):
-                check([unit])
-            generated.write_bytes(b"first policy gate")
-            check([unit])
-            reject_test_code(unit, hook, True)
-            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/first_ra.cpp"}],
-                         [{"file": "/other.cpp", "command": "cc first_ra.cpp"}]):
-                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "initial RA source"):
-                    check(rows)
-            for symbol in (ready, unconfirmed, reset, defer):
-                for bad in ("", symbol * 2, symbol.replace(" T ", " t "), symbol.replace(" T ", " D ")):
-                    with self.subTest(symbol=symbol, bad=bad), self.assertRaisesRegex(SystemExit, symbol.split()[-1]):
-                        check([unit], hook.replace(symbol, bad))
-            for rows, nm in (([stock], ready), ([stock], unconfirmed), ([stock], reset), ([stock], defer), ([unit], "")):
-                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
-                    check(rows, nm, False)
-            generator = project / "boards/first_ra.cmake"
-            generator.write_bytes(b"prior generator")
-            with patch.object(verify_mod, "PRIOR_RA_MODULE", hashlib.sha256(generator.read_bytes()).hexdigest()), \
-                 patch.object(verify_mod, "PRIOR_RA_SHA256", hashlib.sha256(b"prior policy").hexdigest()):
-                with self.assertRaises(SystemExit):
-                    check([unit], ready + unconfirmed + reset)
-                generated.write_bytes(b"prior policy")
-                check([unit], ready + unconfirmed + reset)
-                with self.assertRaises(SystemExit):
-                    check([unit])
-                generator.write_bytes(b"new generator")
-                with self.assertRaises(SystemExit):
-                    check([unit], ready + unconfirmed + reset)
-            generated.write_bytes(b"stale")
-            with self.assertRaisesRegex(SystemExit, "initial RA source digest"):
-                check([unit])
-            generated.unlink()
-            shared = project / "copy.cpp"
-            shared.write_bytes(b"first policy gate")
-            generated.symlink_to(shared)
-            with self.assertRaises(SystemExit):
-                check([unit])
-
-    @patch.object(verify_mod, "ECHO_REPLY_SHA256", hashlib.sha256(b"reply outcome").hexdigest())
-    def test_echo_reply_source_and_symbol(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            (project / "boards").mkdir()
-            build = project / "build-btmf-s3"
-            build.mkdir()
-            generated = build / "echo_reply.cpp"
-            unit = {"file": generated.name, "directory": str(build)}
-            stock = {"file": "/sdk/src/core/net/icmp6.cpp"}
-            hook = "00123456 T lab_echo_outcome\n"
-
-            def check(rows, nm=hook, enabled=True):
-                verify_mod.verify_echo_reply(build, json.dumps(rows), nm, enabled)
-
-            module = project / "boards/btmf.cmake"
-            module.write_text('include("first_ra.cmake")\n')
-            check([stock], "")
-            check([stock], "", False)
-            with self.assertRaisesRegex(SystemExit, "echo reply source"):
-                check([stock])
-            module.write_text('include("echo_reply.cmake")\n')
-            with self.assertRaisesRegex(SystemExit, "echo reply source"):
-                check([stock], "")
-            with self.assertRaisesRegex(SystemExit, "echo reply source"):
-                check([unit])
-            generated.write_bytes(b"reply outcome")
-            check([unit])
-            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/echo_reply.cpp"}],
-                         [{"file": "/other.cpp", "command": "cc echo_reply.cpp"}]):
-                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "echo reply source"):
-                    check(rows)
-            for nm in ("", hook * 2, hook.replace(" T ", " t "), hook.replace(" T ", " D ")):
-                with self.subTest(nm=nm), self.assertRaisesRegex(SystemExit, "lab_echo_outcome"):
-                    check([unit], nm)
-            for rows, nm in (([stock], hook), ([unit], "")):
-                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
-                    check(rows, nm, False)
-            for enabled, row, nm in ((False, stock, ""), (True, unit, hook)):
-                for name in ("test_echo_reply.cpp", "nexus_reply.cpp", "echo_metrics.cpp"):
-                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus echo"):
-                        check([row, {"file": "/tests/" + name}], nm, enabled)
-                for name in ("intervalReply", "IntervalReply::Deny(otInstance*)", "lab_test_echo_fail"):
-                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus echo"):
-                        check([row], nm + f"00234567 t {name}\n", enabled)
-            generated.write_bytes(b"stale")
-            with self.assertRaisesRegex(SystemExit, "echo reply source digest"):
-                check([unit])
-            generated.unlink()
-            shared = project / "copy.cpp"
-            shared.write_bytes(b"reply outcome")
-            generated.symlink_to(shared)
-            with self.assertRaisesRegex(SystemExit, "echo reply source"):
-                check([unit])
-
-    @patch.object(verify_mod, "ECHO_QUEUE_SHA256", hashlib.sha256(b"queue observer").hexdigest())
-    def test_echo_queue_glue(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            (project / "boards").mkdir()
-            build = project / "build-p4-btmf"
-            build.mkdir()
-            generated = build / "echo_queue_glue.c"
-            unit = {"file": generated.name, "directory": str(build)}
-            stock = {"file": "/sdk/src/esp_openthread_netif_glue.c"}
-            record = "00123456 T lab_echo_queue_record\n"
-            show = "00123478 T lab_echo_queue_print\n"
-            hooks = record + show
-
-            def check(rows, nm=hooks, enabled=True):
-                verify_mod.verify_echo_queue(build, json.dumps(rows), nm, enabled)
-
-            module = project / "boards/btmf.cmake"
-            module.write_text('include("echo_reply.cmake")\n')
-            self.assertFalse(verify_mod.echo_queue_project(project))
-            check([stock], "")
-            with self.assertRaisesRegex(SystemExit, "echo queue source"):
-                check([stock], record)
-            module.write_text('include("echo_queue.cmake")\n')
-            self.assertTrue(verify_mod.echo_queue_project(project))
-            check([stock], "", False)
-            with self.assertRaisesRegex(SystemExit, "echo queue source"):
-                check([stock], "")
-            with self.assertRaisesRegex(SystemExit, "echo queue source"):
-                check([unit])
-            generated.write_bytes(b"queue observer")
-            check([unit])
-            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/echo_queue_glue.c"}],
-                         [{"file": "/other.c", "command": "cc echo_queue_glue.c"}]):
-                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "echo queue source"):
-                    check(rows)
-            for line in (record, show):
-                for replacement in ("", line * 2, line.replace(" T ", " t "), line.replace(" T ", " D ")):
-                    with self.subTest(symbol=line, replacement=replacement), self.assertRaisesRegex(
-                            SystemExit, line.split()[-1]):
-                        check([unit], hooks.replace(line, replacement))
-            for rows, nm in (([stock], record), ([stock], show), ([unit], "")):
-                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
-                    check(rows, nm, False)
-            for enabled, row, nm in ((False, stock, ""), (True, unit, hooks)):
-                for name in ("esp_echo_queue.c", "esp_echo_glue.inc", "host_echo_lwip.c"):
-                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
-                        check([row, {"file": "/tests/" + name}], nm, enabled)
-                for name in ("echo_queue_start", "echo_queue_push", "echo_queue_depth", "echo_queue_wakes",
-                             "echo_queue_drain", "echo_queue_force_wake", "host_echo_lwip",
-                             "echo_queue_push_sized", "wired_peer_start", "wired_peer_echo", "wired_peer_finish"):
-                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus ESP"):
-                        check([row], nm + f"00234567 t {name}\n", enabled)
-            generated.write_bytes(b"stale")
-            with self.assertRaisesRegex(SystemExit, "echo queue source digest"):
-                check([unit])
-            generated.unlink()
-            shared = project / "copy.c"
-            shared.write_bytes(b"queue observer")
-            generated.symlink_to(shared)
-            with self.assertRaisesRegex(SystemExit, "echo queue source"):
-                check([unit])
-
-    @patch.object(verify_mod, "FRAG_TIMEOUT_SHA256", hashlib.sha256(b"fragment observer").hexdigest())
-    def test_frag_timeout_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            (project / "boards").mkdir()
-            build = project / "build-btmf-s3"
-            build.mkdir()
-            generated = build / "frag_timeouts.cpp"
-            unit = {"file": generated.name, "directory": str(build)}
-            stock = {"file": "/sdk/src/core/thread/mesh_forwarder.cpp"}
-            record = "00123456 T lab_frag_timeout_record\n"
-            show = "00123478 T lab_frag_timeout_print\n"
-            hooks = record + show
-
-            def check(rows, nm=hooks, enabled=True):
-                verify_mod.verify_frag_timeout(build, json.dumps(rows), nm, enabled)
-
-            module = project / "boards/btmf.cmake"
-            module.write_text('include("echo_queue.cmake")\n')
-            self.assertFalse(verify_mod.frag_timeout_project(project))
-            check([stock], "")
-            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
-                check([stock], record)
-            module.write_text('include("frag_timeouts.cmake")\n')
-            self.assertTrue(verify_mod.frag_timeout_project(project))
-            check([stock], "", False)
-            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
-                check([stock], "")
-            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
-                check([unit])
-            generated.write_bytes(b"fragment observer")
-            check([unit])
-            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/frag_timeouts.cpp"}],
-                         [{"file": "/other.cpp", "command": "cc frag_timeouts.cpp"}]):
-                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "fragment timeout source"):
-                    check(rows)
-            for line in (record, show):
-                for replacement in ("", line * 2, line.replace(" T ", " t "), line.replace(" T ", " D ")):
-                    with self.subTest(symbol=line, replacement=replacement), self.assertRaisesRegex(
-                            SystemExit, line.split()[-1]):
-                        check([unit], hooks.replace(line, replacement))
-            for rows, nm in (([stock], record), ([stock], show), ([unit], "")):
-                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
-                    check(rows, nm, False)
-            for enabled, row, nm in ((False, stock, ""), (True, unit, hooks)):
-                with self.assertRaisesRegex(SystemExit, "Nexus fragment"):
-                    check([row, {"file": "/tests/wired_mesh_forwarder.cpp"}], nm, enabled)
-                for name in ("fragmentTrace", "FragmentTrace::Timeout()", "FragmentFault::Apply()",
-                             "FragmentLoss()", "WiredHost::Receive()", "WiredEcho()"):
-                    with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "Nexus fragment"):
-                        check([row], nm + f"00234567 t {name}\n", enabled)
-            generated.write_bytes(b"stale")
-            with self.assertRaisesRegex(SystemExit, "fragment timeout source digest"):
-                check([unit])
-            generated.unlink()
-            shared = project / "copy.cpp"
-            shared.write_bytes(b"fragment observer")
-            generated.symlink_to(shared)
-            with self.assertRaisesRegex(SystemExit, "fragment timeout source"):
-                check([unit])
-
-    @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
-    def test_split_mdns_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            build = Path(tmp).resolve()
-            generated = build / "split_mdns.cpp"
-            generated.write_bytes(MDNS_SOURCE)
-            split = {"file": generated.name, "directory": str(build)}
-            stock = {"file": "/sdk/src/core/net/mdns.cpp"}
-
-            def check(rows):
-                verify_mod.verify_split_mdns(build, json.dumps(rows))
-
-            check([split, {"file": "/sdk/src/cli/cli_mdns.cpp"}])
-            for rows in ([], [stock], [stock, split], [split, split], [{"file": "/other/split_mdns.cpp"}],
-                         [{"file": "/other.cpp", "command": "cc split_mdns.cpp"}]):
-                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "split mDNS source"):
-                    check(rows)
-            generated.write_bytes(MDNS_SOURCE + b" ")
-            with self.assertRaisesRegex(SystemExit, "split mDNS source digest"):
-                check([split])
-            generated.unlink()
-            with self.assertRaises(SystemExit):
-                check([split])
-            other = build / "copy.cpp"
-            other.write_bytes(MDNS_SOURCE)
-            generated.symlink_to(other)
-            with self.assertRaises(SystemExit):
-                check([split])
 
     def test_split_responder_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1135,156 +836,6 @@ class VerifyBoardTests(unittest.TestCase):
                 path.unlink()
                 path.write_bytes(header.read_bytes())
 
-    def test_require_srp_interpose(self):
-        legacy = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
-                  "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters",
-                  "otSrpServerSetEnabled")
-        additions = ("otSrpServerSetAutoEnableMode", "__wrap_otSrpServerSetEnabled",
-                     "__wrap_otSrpServerSetAutoEnableMode")
-        flags = {"LAB_SRP": "ON"}
-        with tempfile.TemporaryDirectory() as tmp:
-            build, _ = self.build_fixture(tmp, cache_overrides=flags, extra_symbols=legacy)
-            self.assertIn("Thread-local SRP server linked", self._run(build))
-            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "Expected SRP interposition"):
-                verify_mod.verify(build, require_srp_interpose=True)
-        for board in ("s3", "waveshare", "mp10"):
-            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
-                build, _ = self.build_fixture(tmp, board=board, cache_overrides=flags,
-                                              extra_symbols=legacy + additions)
-                args = [sys.executable, str(ROOT / "tools/verify.py"), str(build), "--require-srp-interpose"]
-                proc = subprocess.run(args, capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertIn("SRP enable and auto-enable wrappers and public APIs linked", proc.stdout)
-        with tempfile.TemporaryDirectory() as tmp:
-            build, _ = self.build_fixture(tmp, cache_overrides=flags, extra_symbols=legacy + additions)
-            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "LAB_SRP_MDNS=ON"):
-                verify_mod.verify(build, require_mdns_interpose=True)
-            elf = build / "open_br_ping.elf"
-            original = elf.read_text()
-            for symbol in (legacy[-1], *additions):
-                for replacement in ("T " + symbol + "_other", "t " + symbol, "D " + symbol):
-                    with self.subTest(replacement=replacement):
-                        modified = original.replace(" T " + symbol + "\n", " " + replacement + "\n").encode()
-                        elf.write_bytes(modified)
-                        (build / "open_br_ping.bin").write_bytes(make_app_image(modified))
-                        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, symbol):
-                            verify_mod.verify(build, require_srp_interpose=True)
-
-    @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
-    def test_srp_opt_in(self):
-        symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
-                   "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")
-        flags = {"LAB_SRP": "ON"}
-        self.assertIn("Thread-local SRP server linked", self.assert_pass(cache_overrides=flags, extra_symbols=symbols))
-        self.assert_fail("Unexpected SRP server", extra_symbols=symbols)
-        self.assert_fail("Invalid LAB_SRP", cache_overrides={"LAB_SRP": "maybe"})
-        self.assert_fail("Expected factory SRP", cache_overrides=flags, extra_symbols=symbols, ota=True)
-        self.assert_fail("Expected factory SRP", cache_overrides=flags, extra_symbols=symbols[:-1])
-        self.assert_fail("Unexpected SRP advertising proxy", cache_overrides=flags,
-                         extra_symbols=(*symbols, "ot::Srp::AdvertisingProxy::Start()"))
-
-        mdns = dict(flags, LAB_SRP_MDNS="ON")
-        discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::UpdateState()"
-        bound = (discovery, *symbols, "ot::Srp::AdvertisingProxy::Start()", "otPlatMdnsSendMulticast",
-                 "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled", "lab_srp_mdns_stop",
-                 "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-                 "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve", "mld_process_packet")
-        self.assert_fail("Missing DNS-SD discovery proxy", cache_overrides=mdns, extra_symbols=bound[1:])
-        self.assert_fail("Unexpected DNS-SD discovery proxy", cache_overrides=flags, extra_symbols=(*symbols, discovery))
-        self.assert_fail("CONFIG_LWIP_NETIF_LOOPBACK", cache_overrides=mdns, extra_symbols=bound,
-                         drop_flags=("LWIP_NETIF_LOOPBACK",))
-        self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
-                                                     flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
-        srp_hooks = ("otSrpServerSetAutoEnableMode", "__wrap_otSrpServerSetEnabled",
-                     "__wrap_otSrpServerSetAutoEnableMode")
-        mdns_hooks = ("otMdnsSetAutoEnableMode", "__wrap_otMdnsSetAutoEnableMode")
-        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
-            build, _ = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + srp_hooks + mdns_hooks,
-                                          flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                verify_mod.main([str(build), "--require-mdns-interpose"])
-            self.assertIn("mDNS auto-enable wrapper and public API linked", output.getvalue())
-            proc = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), str(build),
-                                   "--require-mdns-interpose"], capture_output=True, text=True)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("split mDNS source digest", proc.stderr)
-            elf = build / "open_br_ping.elf"
-            original = elf.read_text()
-            for symbol in srp_hooks + mdns_hooks:
-                for replacement in ("T " + symbol + "_other", "t " + symbol, "D " + symbol):
-                    with self.subTest(replacement=replacement):
-                        modified = original.replace(" T " + symbol + "\n", " " + replacement + "\n").encode()
-                        elf.write_bytes(modified)
-                        (build / "open_br_ping.bin").write_bytes(make_app_image(modified))
-                        with self.assertRaisesRegex(SystemExit, symbol):
-                            verify_mod.verify(build, require_mdns_interpose=True)
-                        if symbol in mdns_hooks:
-                            verify_mod.verify(build, require_srp_interpose=True)
-        follow = ("infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
-                  "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released")
-        for symbols in ((), follow[:-2], follow[:-1], follow):
-            with tempfile.TemporaryDirectory() as tmp:
-                build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + symbols,
-                                                flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
-                if symbols != follow:
-                    with self.assertRaisesRegex(SystemExit, "Expected mDNS follow"):
-                        self._run(build, root, require_follow=True)
-                    continue
-                image = build / "open_br_ping.bin"
-                body = image.read_bytes()[:-32]
-                for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d",
-                               b"stops=%u released=%d"):
-                    with self.assertRaisesRegex(SystemExit, "Missing mDNS follow command"):
-                        self._run(build, root, require_follow=True)
-                    body += marker + b"\x00"
-                    image.write_bytes(body + hashlib.sha256(body).digest())
-                self.assertIn("mDNS follow command", self._run(build, root, require_follow=True))
-        with tempfile.TemporaryDirectory() as tmp:
-            build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound,
-                                             flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
-            db = build / "compile_commands.json"
-            rows = json.loads(db.read_text())
-            rows[-1] = {"file": "/sdk/dnssd_server.cpp"}
-            db.write_text(json.dumps(rows))
-            with self.assertRaisesRegex(SystemExit, "split DNS-SD responder"):
-                self._run(build, root)
-        monitor = ("lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
-                   "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
-                   "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState")
-        bbr = dict(mdns, LAB_BBR="ON")
-        self.assertIn("BBR listener observation", self.assert_pass(
-            cache_overrides=bbr, extra_symbols=bound + monitor, flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
-        with tempfile.TemporaryDirectory() as tmp:
-            build, root = self.build_fixture(
-                tmp, cache_overrides=dict(bbr, LAB_BTMF="ON"), extra_symbols=bound + monitor + BTMF,
-                flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
-            (build / "btmf_udp6.cpp").touch()
-            db = build / "compile_commands.json"
-            rows = json.loads(db.read_text()) + [{"file": str(ROOT / "main/btmf.c")},
-                                                  {"file": "btmf_udp6.cpp", "directory": str(build)},
-                                                  {"file": "/sdk/src/core/border_router/routing_manager.cpp"}]
-            db.write_text(json.dumps(rows))
-            module = build.parent / "boards/btmf.cmake"
-            module.parent.mkdir()
-            module.write_text("# retained historical source\n")
-            self.assertIn("Isolated Backbone TMF", self._run(build, root))
-            module.write_bytes((ROOT / "boards/btmf.cmake").read_bytes())
-            with self.assertRaisesRegex(SystemExit, "initial RA source"):
-                self._run(build, root)
-        self.assert_fail("Invalid LAB_BBR", cache_overrides={"LAB_BBR": "maybe"})
-        self.assert_fail("Unexpected BBR", cache_overrides=mdns, extra_symbols=bound + monitor)
-        self.assert_fail("Expected BBR", cache_overrides={"LAB_BBR": "ON"}, extra_symbols=monitor)
-        self.assert_fail("Unexpected multicast packet", cache_overrides=bbr,
-                         extra_symbols=bound + monitor + ("listener_snapshot_prepare",))
-        for missing in monitor:
-            self.assert_fail("Expected BBR", cache_overrides=bbr,
-                             extra_symbols=bound + tuple(x for x in monitor if x != missing))
-        self.assert_fail("Invalid LAB_SRP_MDNS", cache_overrides={"LAB_SRP_MDNS": "maybe"})
-        self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=bound[:-1])
-        self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=symbols)
-        self.assert_fail("Expected SRP advertising proxy", cache_overrides={"LAB_SRP_MDNS": "ON"}, extra_symbols=bound)
-        self.assert_fail("Unexpected SRP advertising proxy", cache_overrides=flags, extra_symbols=bound)
-
     def test_ota_layout_and_bootloader_integration(self):
         for raw, expect_ota in (("ON", True), ("1", True), ("true", True), ("yes", True), ("y", True), ("OFF", False)):
             with self.subTest(lab_ota=raw):
@@ -1350,16 +901,6 @@ class VerifyBoardTests(unittest.TestCase):
             for key, value in (("BOOTLOADER_WDT_TIME_MS", "0"), ("BOOTLOADER_WDT_ENABLE", "0"),
                                ("BOOTLOADER_WDT_DISABLE_IN_USER_CODE", "1")):
                 self.assert_fail(f"Unexpected {component} boot watchdog", ota=True, **{option: {key: value}})
-
-    def test_fast_nud_requires_matching_image(self):
-        self.assert_fail("Invalid LAB_FAST_NUD", cache_overrides={"LAB_FAST_NUD": "maybe"})
-        self.assert_fail("marker mismatch", cache_overrides={"LAB_FAST_NUD": "ON"})
-        with tempfile.TemporaryDirectory() as tmp:
-            build, root = self.build_fixture(tmp, cache_overrides={"LAB_FAST_NUD": "ON"})
-            app = build / "open_br_ping.bin"
-            body = app.read_bytes()[:-32] + b"Experimental RA reachable_time_ms=5000 when unspecified"
-            app.write_bytes(body + hashlib.sha256(body).digest())
-            self.assertIn("isolated LAN", self._run(build, root))
 
     def test_malformed_profiles_and_settings(self):
         self.assert_fail("Missing or unknown LAB_BOARD", cache_overrides={"LAB_BOARD": "ghost-board"})

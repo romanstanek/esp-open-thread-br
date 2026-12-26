@@ -13,7 +13,7 @@ sanitize=("-fsanitize=address,undefined" -fno-sanitize-recover=all -fno-omit-fra
 # Enable real Ethernet neighbor resolution for this host build only.
 flags=(-std=gnu11 "${sanitize[@]}" -DLWIP_ETHERNET=1 -I tests/mdns_lwip -I main -I "$ot/include" -I "$lwip/src/include"
     -I "$lwip/contrib/ports/unix/port/include"
-    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
+    -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
     -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0)
 cc "${flags[@]}" -Wall -Wextra -Werror -c main/mdns_lwip.c -o "$build/mdns_lwip.backend.o"
 cc "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -c main/srp_mdns.c -o "$build/mdns_lwip.binding.o"

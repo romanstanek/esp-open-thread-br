@@ -10,7 +10,7 @@ mkdir -p "$build"
 flags=(-std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
        -I tests/mdns_lwip -I main -I "$idf/components/openthread/openthread/include"
        -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include"
-       -DLAB_BBR=1 -DLAB_BTMF=1 -DOPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1
+       -DOPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1
        -DOPENTHREAD_CONFIG_PLATFORM_UDP_ENABLE=1)
 cc "${flags[@]}" -Wall -Wextra -Werror -c tests/btmf.c -o "$build/btmf.test.o"
 cc "${flags[@]}" -Wall -Wextra -Werror -Dpbuf_take=test_btmf_take -Dpbuf_free=test_btmf_free \

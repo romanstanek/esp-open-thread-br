@@ -67,15 +67,9 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
-#ifdef LAB_BTMF
     lab_btmf_stop(ot);
-#endif
-#ifdef LAB_SRP_MDNS
     infra_mdns_off(ot);
-#endif
-#ifdef LAB_SRP
     lab_srp_stop(ot);
-#endif
     lab_invalidate();
     otIp6Prefix mesh = { .mLength = 64 }, lan = { .mLength = 64 };
     memcpy(mesh.mPrefix.mFields.m8, thread_prefix, 8);
@@ -224,12 +218,8 @@ static void manual_step(unsigned *poll_ms)
     err_t result = sample.duplicate ? ERR_OK : tcpip_callback_wait(sync_manual, &sample);
     session = sample.session;
     bool duplicate = sample.duplicate;
-#ifndef LAB_SRP_MDNS
-    if (result == ERR_OK && !duplicate) return;
-#else
     *poll_ms = 100;
     static bool missed_discovery;
-#endif
     bool acquired = esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *instance = acquired ? esp_openthread_get_instance() : NULL;
     if (!instance) {
@@ -241,9 +231,7 @@ static void manual_step(unsigned *poll_ms)
             }
             if (result != ERR_OK) atomic_store(&manual_link_lost, true);
         }
-#ifdef LAB_SRP_MDNS
         missed_discovery = true;
-#endif
         if (acquired) esp_openthread_lock_release();
         return;
     }
@@ -259,7 +247,6 @@ static void manual_step(unsigned *poll_ms)
                  "Resolve the address conflict and run lab publish again.");
         }
     }
-#ifdef LAB_SRP_MDNS
     // Ethernet discovery requires the manual gateway to remain ready.
     // Thread-local SRP can continue while Ethernet is unavailable.
     unsigned sampled = lab_generation();
@@ -267,14 +254,11 @@ static void manual_step(unsigned *poll_ms)
     if (!ready ||
         (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
         infra_mdns_off(instance);
-#ifdef LAB_BTMF
     // Share the locked identity check, but catch a concurrent link edge.
     lab_btmf_poll(instance, ready && sampled == lab_generation());
     lab_group_drain(instance);
-#endif
     lab_mdns_lwip_poll(instance);
     if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
     missed_discovery = false;
-#endif
     esp_openthread_lock_release();
 }

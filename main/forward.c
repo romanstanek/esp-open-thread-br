@@ -1,10 +1,8 @@
 #include "forward.h"
 #include "nd.h"
 #include "policy.h"
-#ifdef LAB_BTMF
 #include "group.h"
 #include "btmf.h"
-#endif
 
 #include <stdatomic.h>
 #include <limits.h>
@@ -27,14 +25,13 @@
 
 static struct netif *lan, *mesh;
 static void watch_endpoints(void);
+static void diag_address_changed(const uint8_t *address);
 static atomic_bool enabled;
 // Only an intentional stop advances by one. Other transitions invalidate
 // the TCP/IP thread's observation, including a disable without a new route.
 static atomic_uint forwarding_epoch, stop_session;
 static atomic_ullong stop_us;
-#ifdef LAB_MLD
 static atomic_uint disable_epoch;
-#endif
 static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
 static atomic_uint service_requests, service_replies, service_errors, service_unreachable;
 
@@ -245,12 +242,8 @@ static void disable_forwarding(bool intentional)
     }
     atomic_fetch_add(&forwarding_epoch, intentional ? 1 : 2);
     atomic_store(&enabled, false);
-#ifdef LAB_BTMF
     lab_group_revoke();
-#endif
-#ifdef LAB_MLD
     atomic_fetch_add(&disable_epoch, 1);
-#endif
     lab_reverse_off();
     lab_service_off();
 }
@@ -310,7 +303,6 @@ struct netif *lwip_hook_ip6_route(const ip6_addr_t *src, const ip6_addr_t *dest)
     }
 }
 
-#ifdef LAB_MLD
 #include "mld.h"
 
 static struct mcast_tracker listeners;
@@ -327,7 +319,6 @@ static uint64_t observe_time(void)
 #endif
 }
 
-#ifdef LAB_BBR
 #include "listener_exchange.h"
 
 static struct listener_exchange exchange = LISTENER_EXCHANGE_INIT;
@@ -344,7 +335,6 @@ unsigned lab_mld_session(void)
 bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len)
 {
     if (!session || session != lab_mld_session()) return false;
-#ifdef LAB_BTMF
     // A later primary frame can supersede an unconsumed loss marker.
     if (lab_btmf_primary() &&
         (!frame || len < LISTENER_SNAPSHOT_HEADER_LEN || frame[5] != LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE)) {
@@ -352,23 +342,17 @@ bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len)
         if (!atomic_compare_exchange_strong(&monitor, &session, next)) return false;
         session = next;
     }
-#endif
     if (listener_exchange_post(&exchange, frame, len, session)) return true;
     // Even a lost demotion must invalidate the previous table. A new
     // capture can recover, but the old queued frame no longer qualifies.
     atomic_compare_exchange_strong(&monitor, &session, session + 2);
     return false;
 }
-#endif
 
 static void observation_stop(void)
 {
-#ifdef LAB_BBR
     if (observing) atomic_fetch_add(&monitor, 1);
-#endif
-#ifdef LAB_BTMF
     group_close(&listeners, lan);
-#endif
     observing = false;
     memset(&listeners, 0, sizeof(listeners));
     memset(&snooper, 0, sizeof(snooper));
@@ -383,8 +367,6 @@ static bool observation_active(void)
     return observing;
 }
 
-#ifdef LAB_BBR
-#ifdef LAB_BTMF
 uint64_t lab_group_now(void) { return observe_time(); }
 
 static unsigned observed_primary;
@@ -393,14 +375,12 @@ static struct group_context group_context(void)
     return (struct group_context){lan, mesh, &listeners, &receiver, observed_primary,
                                   receiver_session, observation_session, observe_time()};
 }
-#endif
 
 void lab_mld_service(void *arg)
 {
     (void)arg;
     static uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
     if (!observation_active()) return;
-#ifdef LAB_BTMF
     unsigned primary = lab_btmf_primary();
     if (observed_primary != primary) {
         observed_primary = primary;
@@ -408,7 +388,6 @@ void lab_mld_service(void *arg)
         // group_sync closes the old grant and can preserve a pending
         // standby request across exactly this transition.
     }
-#endif
     unsigned tag = 0;
     size_t len = listener_exchange_take(&exchange, frame, sizeof(frame), &tag);
     uint64_t now = observe_time();
@@ -418,14 +397,10 @@ void lab_mld_service(void *arg)
         receiver_session = session;
     }
     listener_snapshot_service(&receiver, &listeners, frame, tag == session ? len : 0, now, NULL);
-#ifdef LAB_BTMF
     struct group_context c = group_context();
     group_sync(&c, NULL);
-#endif
 }
-#endif
 
-#ifdef LAB_BTMF
 void lab_group_control(void *arg)
 {
     watch_endpoints();
@@ -434,7 +409,6 @@ void lab_group_control(void *arg)
     if (!observation_active()) c.primary = 0;
     group_sync(&c, arg);
 }
-#endif
 
 void lab_mld_control(void *arg)
 {
@@ -444,40 +418,30 @@ void lab_mld_control(void *arg)
     } else if (s->action == LAB_MLD_START && !observation_active()) {
         struct mld_config cfg = mld_config_default();
         cfg.passive = true;
-#ifdef LAB_BTMF
         cfg.strict_asm = true;
-#endif
         rejected = 0;
         observation_epoch = atomic_load(&disable_epoch);
         observation_session = lab_generation();
         observing = lab_enabled() && ready(lan) &&
                     mcast_tracker_init(&listeners, NULL) == MCAST_OK && mld_init(&snooper, &cfg) == MLD_OK;
-#ifdef LAB_BBR
         if (observing) {
             listener_snapshot_rx_init(&receiver, NULL);
             receiver_session = atomic_fetch_add(&monitor, 1) + 1;
         }
-#endif
     }
-#ifdef LAB_BBR
     lab_mld_service(NULL);
-#endif
     *s = (struct lab_mld_snapshot){.active = observation_active()};
     if (!s->active) return;
-#ifdef LAB_BTMF
     s->forwarding = lab_group_token() != 0;
-#endif
     uint64_t now = observe_time();
     mcast_prune(&listeners, now);
     s->listeners = mcast_active_count(&listeners, MCAST_LINK_ETHERNET, now);
-#ifdef LAB_BBR
     s->thread_live = listener_snapshot_is_live(&receiver);
     s->thread_groups = mcast_active_count(&listeners, MCAST_LINK_THREAD, now);
     s->applied = receiver.stats.applied;
     s->role_lost = receiver.stats.role_lost;
     s->aged_out = receiver.stats.aged_out;
     s->incomplete = receiver.stats.overflow + receiver.stats.tracker_full;
-#endif
     s->packets = snooper.stats.packets_accepted;
     s->joins = snooper.stats.joins_applied;
     s->leaves = snooper.stats.leaves_seen;
@@ -490,18 +454,15 @@ void lab_mld_control(void *arg)
 static void observe_report(struct pbuf *p)
 {
     static uint8_t packet[MLD_MAX_PACKET_LEN];
-#ifdef LAB_BTMF
     // A looped-back local join cannot grant reverse forwarding.
     uint8_t src[16];
     if (pbuf_copy_partial(p, src, sizeof(src), 8) != sizeof(src) ||
         !memcmp(src, netif_ip6_addr(lan, 0)->addr, 16)) return;
-#endif
     if (!observation_active()) return;
     if (p->tot_len > sizeof(packet) || pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len ||
         mld_process_packet(&snooper, &listeners, MCAST_LINK_ETHERNET, packet, p->tot_len,
                            observe_time(), NULL) != MLD_OK) rejected++;
 }
-#endif
 
 static bool local_destination(struct netif *in, const uint8_t *dst)
 {
@@ -515,74 +476,6 @@ static bool local_destination(struct netif *in, const uint8_t *dst)
             return true;
     }
     return false;
-}
-
-// All accesses, including installing and restoring the output callback,
-// run on the TCP/IP thread. Keep the serial console out of the packet path.
-static struct lab_peer_trace trace;
-static unsigned trace_session;
-static netif_output_ip6_fn peer_output;
-
-static uint64_t trace_bit(const uint8_t h[48], unsigned size, bool reply)
-{
-    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != (reply ? 129 : 128) || h[41] ||
-        memcmp(h + 8, reply ? trace.peer : trace.host, 16) ||
-        memcmp(h + 24, reply ? trace.host : trace.peer, 16)) return 0;
-    unsigned id = (unsigned)h[44] << 8 | h[45];
-    unsigned seq = (unsigned)h[46] << 8 | h[47];
-    unsigned len = (unsigned)h[4] << 8 | h[5];
-    if (!trace.received && !reply) {
-        trace.identifier = id;
-        trace.payload = len >= 8 ? len - 8 : 0;
-    }
-    if (id != trace.identifier || seq >= 64 || size != 40 + len ||
-        (len != 16 && len != 1240) || len != trace.payload + 8u) {
-        trace.conflict = true;
-        return 0;
-    }
-    return UINT64_C(1) << seq;
-}
-
-static err_t traced_output(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
-{
-    uint8_t h[48];
-    uint64_t bit = pbuf_copy_partial(p, h, sizeof(h), 0) == sizeof(h) ?
-                   trace_bit(h, p->tot_len, true) : 0;
-    err_t result = peer_output(out, p, dst);
-    if (bit) {
-        if (!(trace.received & bit) || ((trace.accepted | trace.failed) & bit)) trace.conflict = true;
-        if (result == ERR_OK) trace.accepted |= bit;
-        else trace.failed |= bit;
-    }
-    return result;
-}
-
-void lab_peer_control(void *arg)
-{
-    struct lab_peer_trace *request = arg;
-    request->ok = false;
-    if (request->start) {
-        if (peer_output || !ready(mesh) || !mesh->output_ip6 || lab_enabled() ||
-            !lab_unicast_endpoint(request->host) || !lab_unicast_endpoint(request->peer) ||
-            !memcmp(request->host, request->peer, 8) || local_destination(mesh, request->host) ||
-            !local_destination(mesh, request->peer)) return;
-        memset(&trace, 0, sizeof(trace));
-        memcpy(trace.host, request->host, 16);
-        memcpy(trace.peer, request->peer, 16);
-        trace_session = lab_generation();
-        peer_output = mesh->output_ip6;
-        mesh->output_ip6 = traced_output;
-    } else {
-        if (!peer_output) return;
-        if (mesh->output_ip6 == traced_output) mesh->output_ip6 = peer_output;
-        else trace.conflict = true;
-        peer_output = NULL;
-        if (trace_session != lab_generation() || !ready(mesh) || lab_enabled() ||
-            !local_destination(mesh, trace.peer)) trace.conflict = true;
-        *request = trace;
-        memset(&trace, 0, sizeof(trace));
-    }
-    request->ok = true;
 }
 
 static bool remote_endpoint(const uint8_t address[16])
@@ -601,9 +494,6 @@ void lab_pair_control(void *arg)
                      lab_pair_arm(pair->session, pair->host, pair->peer);
 }
 
-static struct lab_admit_trace admissions;
-static struct lab_return_trace returns;
-
 static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
                                    const netif_ext_callback_args_t *args)
 {
@@ -614,15 +504,9 @@ static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
     else return;
     if (!ip6_addr_isvalid(netif_ip6_addr_state(n, index))) return;
     const uint8_t *address = (const uint8_t *)netif_ip6_addr(n, index)->addr;
-    if (returns.start && (!memcmp(address, returns.host, 16) || !memcmp(address, returns.peer, 16)))
-        returns.conflict = true;
-    if (admissions.start && (!memcmp(address, admissions.host, 16) ||
-        !memcmp(address, admissions.peer[0], 16) || !memcmp(address, admissions.peer[1], 16)))
-        admissions.conflict = true;
+    diag_address_changed(address);
     lab_policy_local_address(address);
-#ifdef LAB_BTMF
     lab_group_local_address(address);
-#endif
 }
 
 static void watch_endpoints(void)
@@ -664,284 +548,25 @@ static bool valid_checksum(struct pbuf *p, const uint8_t h[48])
     return ip6_chksum_pseudo(&view, h[6], len, &src, &dst) == 0;
 }
 
-// This observer never moves a packet or changes the admission decision.
-// Pin the path even across withdrawal and reinstallation of the same /64.
-enum { ADMIT_WINDOW_US = 90000000 };
-static unsigned admit_epoch, admit_session, admit_revision, admit_discovery, admit_link;
-static uint64_t admit_start_us;
-
-static bool admit_path(const struct lab_admit_trace *t)
+#ifdef LAB_DIAG
+#include "forward_diag.h"
+#else
+// Without the bench recorders the packet path has nothing to observe.
+struct diag_seen { char unused; };
+static void diag_address_changed(const uint8_t *address) { (void)address; }
+static void diag_local(struct netif *in, const uint8_t h[48], unsigned n, struct pbuf *p)
 {
-    if (!lab_enabled() || !lab_auto_ready() || !ready(lan) || !ready(mesh) ||
-        !lab_unicast_endpoint(t->host) || !remote_endpoint(t->host) ||
-        lab_route(t->host) != ETHERNET || !memcmp(t->peer[0], t->peer[1], 16)) return false;
-    for (unsigned i = 0; i < 2; ++i) {
-        if (!lab_unicast_endpoint(t->peer[i]) || !remote_endpoint(t->peer[i]) ||
-            lab_route(t->peer[i]) != THREAD) return false;
-    }
-    return admit_epoch == atomic_load(&forwarding_epoch) && admit_session == lab_generation() &&
-           admit_revision == lab_prefix_revision() && admit_discovery == lab_discovery_epoch() &&
-           admit_link == lab_link_epoch();
+    (void)in; (void)h; (void)n; (void)p;
 }
-
-void lab_admit_control(void *arg)
+static struct diag_seen diag_ingress(struct pbuf *p, const uint8_t h[48], struct netif *in)
 {
-    struct lab_admit_trace *request = arg;
-    request->ok = false;
-    if (request->start) {
-        if (admissions.start || queued) return;
-        admit_epoch = atomic_load(&forwarding_epoch);
-        admit_session = lab_generation();
-        admit_revision = lab_prefix_revision();
-        admit_discovery = lab_discovery_epoch();
-        admit_link = lab_link_epoch();
-        if (!admit_path(request)) return;
-        watch_endpoints();
-        admissions = (struct lab_admit_trace){.start = true};
-        memcpy(admissions.host, request->host, sizeof(admissions.host));
-        memcpy(admissions.peer, request->peer, sizeof(admissions.peer));
-        admit_start_us = trace_time_us();
-    } else {
-        if (!admissions.start) return;
-        uint64_t elapsed = trace_time_us() - admit_start_us;
-        admissions.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
-        if (queued || elapsed > ADMIT_WINDOW_US || !admit_path(&admissions)) admissions.conflict = true;
-        *request = admissions;
-        request->start = false;
-        memset(&admissions, 0, sizeof(admissions));
-    }
-    request->ok = true;
+    (void)p; (void)h; (void)in;
+    return (struct diag_seen){0};
 }
-
-static void observe_admission(struct pbuf *p, const uint8_t h[48])
-{
-    if (admissions.conflict || memcmp(h + 8, admissions.host, 16)) return;
-    unsigned i = memcmp(h + 24, admissions.peer[0], 16) != 0;
-    if (i && memcmp(h + 24, admissions.peer[1], 16)) return;
-    unsigned id = (unsigned)h[44] << 8 | h[45];
-    unsigned seq = (unsigned)h[46] << 8 | h[47];
-    unsigned payload = p->tot_len - 48;
-    if (trace_time_us() - admit_start_us > ADMIT_WINDOW_US || !admit_path(&admissions) ||
-        seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
-        (admissions.admitted[i] && (admissions.identifier[i] != id || admissions.payload[i] != payload)) ||
-        (admissions.admitted[i] & (UINT64_C(1) << seq))) {
-        admissions.conflict = true;
-        return;
-    }
-    admissions.identifier[i] = id;
-    admissions.payload[i] = payload;
-    admissions.admitted[i] |= UINT64_C(1) << seq;
-}
-
-// Observe one lab UDP flow before the service decision. A grant can
-// change during the trace. A change to either route invalidates it.
-static struct lab_report_trace reports;
-static unsigned report_epoch, report_session, report_discovery;
-static uint64_t report_start_us;
-enum { REPORT_WINDOW_US = 30000000 };
-
-static bool report_path(const struct lab_report_trace *t)
-{
-    return lab_enabled() && lab_auto_ready() && ready(lan) && ready(mesh) &&
-           lab_unicast_endpoint(t->host) && lab_unicast_endpoint(t->peer) &&
-           remote_endpoint(t->host) && remote_endpoint(t->peer) &&
-           lab_route(t->host) == ETHERNET && lab_route(t->peer) == THREAD &&
-           report_discovery == lab_discovery_epoch() && report_session == lab_generation() &&
-           report_epoch == atomic_load(&forwarding_epoch);
-}
-
-void lab_report_control(void *arg)
-{
-    struct lab_report_trace *request = arg;
-    request->ok = false;
-    if (request->start) {
-        if (reports.start) return;
-        report_epoch = atomic_load(&forwarding_epoch);
-        report_session = lab_generation();
-        // Also catches withdrawal and reinstallation of identical prefixes.
-        report_discovery = lab_discovery_epoch();
-        if (!report_path(request)) return;
-        reports = (struct lab_report_trace){.start = true};
-        memcpy(reports.host, request->host, 16);
-        memcpy(reports.peer, request->peer, 16);
-        report_start_us = trace_time_us();
-    } else {
-        if (!reports.start) return;
-        uint64_t elapsed = trace_time_us() - report_start_us;
-        reports.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
-        if (elapsed > REPORT_WINDOW_US || !report_path(&reports)) reports.conflict = true;
-        *request = reports;
-        request->start = false;
-        memset(&reports, 0, sizeof(reports));
-    }
-    request->ok = true;
-}
-
-static bool observe_report_udp(struct pbuf *p, const uint8_t h[48])
-{
-    if (h[6] != SERVICE_UDP || memcmp(h + 8, reports.peer, 16) || memcmp(h + 24, reports.host, 16) ||
-        (h[40] << 8 | h[41]) != 5540 || (h[42] << 8 | h[43]) != 49153) return false;
-    uint64_t elapsed = trace_time_us() - report_start_us;
-    if (elapsed > REPORT_WINDOW_US || !report_path(&reports) || h[0] >> 4 != 6 || h[7] <= 1 ||
-        p->tot_len > 1280 || (h[44] << 8 | h[45]) != p->tot_len - 40 ||
-        !(h[46] | h[47]) || !valid_checksum(p, h) || reports.seen == UINT_MAX) {
-        reports.conflict = true;
-        return false;
-    }
-    if (!reports.seen) reports.first_us = (unsigned)elapsed;
-    reports.seen++;
-    return true;
-}
-
-// The console reaches these fields only through a TCP/IP callback. A
-// request may have entered the other gateway, so learn the stream from
-// the first rejected reply, independently of any Ethernet observations.
-static struct lab_drop_trace drops;
-static unsigned drop_session, drop_epoch;
-
-void lab_drop_control(void *arg)
-{
-    struct lab_drop_trace *request = arg;
-    request->ok = false;
-    if (request->start) {
-        unsigned epoch = atomic_load(&forwarding_epoch);
-        unsigned session = lab_generation();
-        if (drops.start || returns.start || peer_output || !lab_enabled() || !ready(lan) || !ready(mesh) ||
-            !lab_unicast_endpoint(request->host) || !lab_unicast_endpoint(request->peer) ||
-            !remote_endpoint(request->host) || !remote_endpoint(request->peer) ||
-            lab_route(request->host) != ETHERNET || lab_route(request->peer) != THREAD ||
-            epoch != atomic_load(&forwarding_epoch) || session != lab_generation()) return;
-        drop_epoch = epoch;
-        drop_session = session;
-        drops = (struct lab_drop_trace){.start = true};
-        memcpy(drops.host, request->host, 16);
-        memcpy(drops.peer, request->peer, 16);
-    } else {
-        if (!drops.start) return;
-        if (lab_enabled() || lab_generation() != drop_session + 1 ||
-            atomic_load(&stop_session) != drop_session ||
-            atomic_load(&forwarding_epoch) != drop_epoch + 1) drops.conflict = true;
-        *request = drops;
-        request->start = false;
-        memset(&drops, 0, sizeof(drops));
-    }
-    request->ok = true;
-}
-
-static void observe_drop(struct pbuf *p, const uint8_t h[48])
-{
-    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != 129 || h[41] ||
-        memcmp(h + 8, drops.peer, 16) || memcmp(h + 24, drops.host, 16)) return;
-    uint64_t delay = trace_time_us() - atomic_load(&stop_us);
-    unsigned id = (unsigned)h[44] << 8 | h[45];
-    unsigned seq = (unsigned)h[46] << 8 | h[47];
-    unsigned payload = p->tot_len - 48;
-    if (atomic_load(&forwarding_epoch) != drop_epoch + 1 || delay > UINT_MAX ||
-        h[7] <= 1 || seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
-        (drops.rejected && (drops.identifier != id || drops.payload != payload)) ||
-        (drops.rejected & (UINT64_C(1) << seq))) {
-        drops.conflict = true;
-        return;
-    }
-    if (!drops.rejected) {
-        drops.identifier = id;
-        drops.payload = payload;
-        drops.first_seq = seq;
-        drops.first_us = (unsigned)delay;
-    }
-    drops.rejected |= UINT64_C(1) << seq;
-}
-
-// The active return path may lose its routes without losing the link.
-// Keep observing that gap, but never combine different prefix pairs.
-// All access, including the temporary Ethernet hook, is on the TCP/IP thread.
-static netif_output_ip6_fn return_output;
-static unsigned return_session, return_epoch, return_link, return_revision;
-static uint64_t return_start_us;
-
-static bool return_current(void)
-{
-    return lab_enabled() && lab_automatic() && ready(lan) && ready(mesh) &&
-           return_session == lab_generation() && return_epoch == atomic_load(&forwarding_epoch) &&
-           return_link == lab_link_epoch() && return_revision == lab_prefix_revision() &&
-           remote_endpoint(returns.host) && remote_endpoint(returns.peer);
-}
-
-static uint64_t return_bit(struct pbuf *p, const uint8_t h[48], bool ingress)
-{
-    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != 129 || h[41] ||
-        memcmp(h + 8, returns.peer, 16) || memcmp(h + 24, returns.host, 16)) return 0;
-    unsigned id = (unsigned)h[44] << 8 | h[45];
-    unsigned seq = (unsigned)h[46] << 8 | h[47];
-    unsigned payload = p->tot_len - 48;
-    if (seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
-        (ingress && h[7] <= 1) || !return_current() ||
-        trace_time_us() - return_start_us > ADMIT_WINDOW_US ||
-        (returns.seen && (returns.identifier != id || returns.payload != payload))) {
-        returns.conflict = true;
-        return 0;
-    }
-    uint64_t bit = UINT64_C(1) << seq;
-    if (ingress) {
-        if (returns.seen & bit) returns.conflict = true;
-        returns.identifier = id;
-        returns.payload = payload;
-        returns.seen |= bit;
-    } else if (!(returns.admitted & bit) || ((returns.accepted | returns.failed) & bit)) {
-        returns.conflict = true;
-    }
-    return bit;
-}
-
-static err_t traced_return(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
-{
-    // Count only ip6_forward's submission. ND6 may invoke this callback
-    // again with its own destination when a queued packet is released.
-    if (ip_current_input_netif() != mesh || dst != ip6_current_dest_addr())
-        return return_output(out, p, dst);
-    uint8_t h[48];
-    uint64_t bit = pbuf_copy_partial(p, h, sizeof(h), 0) == sizeof(h) ? return_bit(p, h, false) : 0;
-    err_t result = return_output(out, p, dst);
-    if (result == ERR_OK) returns.accepted |= bit;
-    else returns.failed |= bit;
-    return result;
-}
-
-void lab_return_control(void *arg)
-{
-    struct lab_return_trace *request = arg;
-    request->ok = false;
-    if (request->start) {
-        if (return_output || drops.start || peer_output || !ready(lan) || !lan->output_ip6) return;
-        return_session = lab_generation();
-        return_epoch = atomic_load(&forwarding_epoch);
-        return_link = lab_link_epoch();
-        return_revision = lab_prefix_revision();
-        returns = (struct lab_return_trace){0};
-        memcpy(returns.host, request->host, 16);
-        memcpy(returns.peer, request->peer, 16);
-        if (!lab_unicast_endpoint(returns.host) || !lab_unicast_endpoint(returns.peer) ||
-            !lab_auto_ready() || lab_route(returns.host) != ETHERNET ||
-            lab_route(returns.peer) != THREAD || !return_current()) return;
-        watch_endpoints();
-        return_start_us = trace_time_us();
-        returns.start = true;
-        return_output = lan->output_ip6;
-        lan->output_ip6 = traced_return;
-    } else {
-        if (!return_output) return;
-        if (lan->output_ip6 == traced_return) lan->output_ip6 = return_output;
-        else returns.conflict = true;
-        return_output = NULL;
-        uint64_t elapsed = trace_time_us() - return_start_us;
-        returns.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
-        if (elapsed > ADMIT_WINDOW_US || !return_current()) returns.conflict = true;
-        *request = returns;
-        request->start = false;
-        returns = (struct lab_return_trace){0};
-    }
-    request->ok = true;
-}
+static void diag_denied(struct pbuf *p, const uint8_t h[48], struct netif *in) { (void)p; (void)h; (void)in; }
+static void diag_admitted_echo(struct pbuf *p, const uint8_t h[48]) { (void)p; (void)h; }
+static void diag_admitted(const struct diag_seen *seen) { (void)seen; }
+#endif
 
 // Only the selected UDP endpoint may report a closed port. The quote may
 // stop after the UDP header, but cannot describe a packet above the mesh MTU.
@@ -974,22 +599,14 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     // Match lwIP ingress before recording state or cloning a chain for election.
     if (p->len < 40 || n < 40) goto drop;
     if (local_destination(in, header + 24)) {
-        if (peer_output && in == mesh && n == sizeof(header)) {
-            uint64_t bit = trace_bit(header, p->tot_len, false);
-            if (trace.received & bit) trace.conflict = true;
-            trace.received |= bit;
-        }
-#ifdef LAB_MLD
+        diag_local(in, header, n, p);
         if (in == lan && header[24] == 0xff && header[6] == 0 && header[7] == 1)
             observe_report(p);
-#ifdef LAB_BTMF
         if (header[24] == 0xff && header[25] == 0x35 && header[6] == SERVICE_UDP && lab_group_token()) {
             lab_mld_service(NULL);
             struct group_context c = group_context();
             group_forward(&c, in, p);
         }
-#endif
-#endif
         if (in == lan && n == sizeof(header) && header[6] == 58 && header[40] == 135 &&
             lab_enabled() && lab_auto_ready() && nd_router_dad(in, p, header)) {
             pbuf_free(p);
@@ -1000,10 +617,9 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         return 0;
     }
     if (n != sizeof(header)) goto drop;
-    uint64_t returning = returns.start && in == mesh ? return_bit(p, header, true) : 0;
-    bool observed = reports.start && in == mesh && observe_report_udp(p, header);
+    struct diag_seen seen = diag_ingress(p, header, in);
     if (!lab_enabled()) {
-        if (drops.start && in == mesh) observe_drop(p, header);
+        diag_denied(p, header, in);
         goto drop;
     }
 
@@ -1097,10 +713,9 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);
     } else {
         atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
-        if (to == THREAD && admissions.start) observe_admission(p, header);
+        if (to == THREAD) diag_admitted_echo(p, header);
     }
-    if (observed) reports.admitted++;
-    if (returning) returns.admitted |= returning;
+    diag_admitted(&seen);
     // lwIP owns the packet, decrements hop limit and calls output_ip6.
     return 0;
 drop:

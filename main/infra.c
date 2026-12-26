@@ -1,19 +1,13 @@
 #include "infra.h"
 #include "election_neighbor.h"
 #include "route_repair.h"
-#ifdef LAB_BTMF
 #include "btmf.h"
 #include "group.h"
 #include "group_tx.h"
-#endif
-#ifdef LAB_SRP_MDNS
 #include "discovery_follow.h"
 #include "mdns_lwip.h"
 #include "srp_mdns.h"
-#endif
-#ifdef LAB_SRP
 #include "srp.h"
-#endif
 #include "forward.h"
 #include "policy.h"
 #include "nd.h"
@@ -193,12 +187,10 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     msg->route_guard = stopping_manager && data[0] == 134 ? ND_STOPPED :
                        route_bound ? ND_INSTALLED : positive ? ND_STARTUP : ND_UNBOUND;
     msg->route_epoch = route_epoch;
-#ifdef LAB_BTMF
     if (route_bound && (classes & RIO_POSITIVE)) {
         unsigned pending = atomic_load(&initial_ra);
         if (pending & 1u) msg->initial_ra = pending;
     }
-#endif
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.
     if (!token && withdrawing.active && data[0] == 134)
@@ -241,13 +233,9 @@ static bool joined_routers; // owned MLD membership, TCP/IP thread only
 
 static void check_ethernet_sockets(void)
 {
-#ifdef LAB_SRP_MDNS
     lab_mdns_lwip_check_socket();
-#endif
-#ifdef LAB_BTMF
     lab_btmf_check_socket();
     lab_group_check_membership(lan);
-#endif
 }
 
 static void inspect(void *arg)
@@ -293,9 +281,7 @@ struct routes {
     unsigned session;
     otIp6Prefix link, omr;
     bool link_valid, valid, waiting;
-#ifdef LAB_SRP_MDNS
     bool omr_swap; // apply() output, only for a direct replacement on a healthy socket
-#endif
     unsigned hold_token;
     int64_t dad_retry_ms, hold_until_ms;
 };
@@ -349,11 +335,9 @@ static void apply(void *arg)
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
         memcmp(mesh, installed.omr.mPrefix.mFields.m8, 8)) {
-#ifdef LAB_SRP_MDNS
         r->omr_swap = installed.valid && installed.session == r->session && lab_auto_ready() &&
             !r->waiting && !memcmp(link, installed.link.mPrefix.mFields.m8, 8) &&
             memcmp(mesh, installed.omr.mPrefix.mFields.m8, 8) && lab_mdns_lwip_can_follow(lan);
-#endif
         lab_auto_routes(r->session, link, mesh);
         rio_installed(r->session, mesh);
         installed = *r;
@@ -393,12 +377,10 @@ static void prefer_gateway(otInstance *ot, bool qualified)
     }
 }
 
-#ifdef LAB_SRP_MDNS
 static struct lab_follow follow; // OT lock
 // Both native proxies require a running InfraIf. This is separate from
 // enabling the routing manager, which must stay disabled in manual mode.
 static uint32_t discovery_index;
-#endif
 
 // Called under the OT lock. Let the manager send its withdrawal before
 // marking the interface down, even when Ethernet is still connected.
@@ -406,13 +388,9 @@ static bool stop_manager(otInstance *ot)
 {
     bool ok = true;
     prefer_gateway(ot, false);
-#ifdef LAB_BTMF
     lab_btmf_stop(ot);
-#endif
-#ifdef LAB_SRP_MDNS
     follow.state = FOLLOW_OFF;
     lab_srp_stop(ot);
-#endif
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
         stopping_manager = true;
         if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE) {
@@ -609,12 +587,10 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     if (flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID | OT_CHANGED_THREAD_RLOC_ADDED |
                  OT_CHANGED_THREAD_RLOC_REMOVED | OT_CHANGED_ACTIVE_DATASET))
         repair = (struct lab_route_repair){0};
-#ifdef LAB_BTMF
     if (flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE) lab_btmf_role_changed(ot);
     if (flags & (OT_CHANGED_THREAD_PARTITION_ID |
                  OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET))
         lab_btmf_revoke();
-#endif
     if (withdrawal_pending && attached(ot) && otBorderRouterRegister(ot) == OT_ERROR_NONE) {
         withdrawal_pending = false;
         puts("Thread reattached. Requested Network Data update for manual withdrawal.");
@@ -641,15 +617,11 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         // preference before another election can run ahead of the worker.
         // Keep the previous qualification for the takeover check below.
         prefer_gateway(ot, false);
-#ifdef LAB_BTMF
         // A promotion can retain the installed routes during election.
         // Do not carry a backbone service across the partition boundary.
         lab_btmf_stop(ot);
-#endif
-#ifdef LAB_SRP_MDNS
         follow.state = FOLLOW_OFF;
         lab_srp_stop(ot);
-#endif
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER && !dataset_paused &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
@@ -717,13 +689,9 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
-#ifdef LAB_BTMF
     lab_btmf_stop(ot);
-#endif
-#ifdef LAB_SRP_MDNS
     follow.state = FOLLOW_OFF;
     lab_srp_stop(ot);
-#endif
     prefer_gateway(ot, false);
     partition = (struct lab_partition){0};
     if (transient_pause) {
@@ -757,7 +725,6 @@ static bool routes_still_current(otInstance *ot, const struct routes *r, int64_t
            !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
 }
 
-#ifdef LAB_BTMF
 // Only the OT thread/worker under the OT lock touches this copy. Never
 // call into lwIP while OpenThread is evaluating its routing policy.
 static struct routes ra_routes;
@@ -801,7 +768,6 @@ bool lab_initial_ra_ready(otInstance *ot)
     }
     return ready;
 }
-#endif
 
 #include "infra_services.h"
 
@@ -846,9 +812,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         // A down edge detected by inspect invalidated this very sample.
         // Process it immediately even if no queue wakeup was posted.
         if (!lab_auto_ready()) qualify_gateway(ot, false);
-#ifdef LAB_SRP_MDNS
         poll_auto_discovery(ot, poll_ms, NULL);
-#endif
         if (atomic_load(&link_lost)) *poll_ms = 0;
         esp_openthread_lock_release();
         free(msg);
@@ -921,11 +885,9 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     // A promotion can run while the worker waits for lwIP without the OT lock.
     bool router = routes.valid && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
     if (!router || !lab_auto_ready() || atomic_load(&link_lost)) qualify_gateway(ot, false);
-#ifdef LAB_BTMF
     // Even a refresh can withdraw the pair during DAD. Exclude the
     // first RA from the entire unlocked apply window, through relock.
     ra_routes.valid = false;
-#endif
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
@@ -949,7 +911,6 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         // A dataset replacement can race apply while the OT lock is free.
         // Do not resume a dataset pause until the teardown apply completes.
         if (!dataset_paused && binding_lost(ot)) *poll_ms = 0;
-#ifdef LAB_BTMF
         // The first advertisement can come from a leader or a router.
         // Publish only after apply() has completed and the OT lock is back.
         ra_routes = routes;
@@ -961,7 +922,6 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             clear_initial_retry();
             retry(ot); // The timer callback must recheck readiness before sending.
         }
-#endif
         bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
             lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
             partition.stable && partition.id == otThreadGetPartitionId(ot) &&
@@ -982,9 +942,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
                 printf("Route preference rollback: registration request result=%d\n", result);
             }
         }
-#ifdef LAB_SRP_MDNS
         poll_auto_discovery(ot, poll_ms, &routes);
-#endif
         // Two idle polls can overshoot the 750 ms retry spacing and
         // miss a late neighbor's last opportunity before the deadline.
         // If apply crossed the due time, resample immediately. A retry
@@ -1017,9 +975,7 @@ static void worker(void *arg)
         struct pending_nd item = {0};
         xQueueReceive(rx, &item, worker_wait_ticks(poll_ms));
         worker_step(item, &poll_ms);
-#ifdef LAB_BBR
         observe_thread();
-#endif
     }
 }
 
@@ -1176,9 +1132,6 @@ void infra_status(void)
             puts("automatic routes inactive");
     }
     printf("Route update failures=%u\n", atomic_load(&apply_failures));
-#if LAB_FAST_NUD
-    puts("Experimental RA reachable_time_ms=5000 when unspecified");
-#endif
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),
            atomic_load(&received), atomic_load(&dropped));
     printf("RA rio64_positive=%u rio64_zero=%u rejected=%u failed=%u\n",

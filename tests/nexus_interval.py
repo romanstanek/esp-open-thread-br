@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from nexus_fade import compile_trial
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_echo import matching_sequences
+from echo_intervals import matching_sequences
 
 FAULTS = ("clean", "drop-request", "drop-reply", "delay-request", "delay-reply", "silent-responder",
           "allocation-failure", "preparation-failure", "submission-failure")

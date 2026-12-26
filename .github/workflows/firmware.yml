@@ -1,0 +1,56 @@
+name: Firmware builds
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.board }} firmware
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { board: s3, target: esp32s3 }
+          - { board: waveshare, target: esp32s3 }
+          - { board: mp10, target: esp32s3 }
+          - { board: c3, target: esp32c3 }
+          - { board: p4, target: esp32p4 }
+    env:
+      IDF_PATH: ${{ github.workspace }}/build-sdk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-idf
+          ref: 9675f1c40ed1233502d2764767edf4537dec13e0
+          path: build-sdk
+          submodules: recursive
+          persist-credentials: false
+      - name: Pin OpenThread and apply the reviewed host patch
+        run: |
+          ot=build-sdk/components/openthread/openthread
+          git -C "$ot" fetch --depth 1 origin 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          git -C "$ot" checkout --detach 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          git -C "$ot" submodule update --init --recursive
+          git -C build-sdk apply "$GITHUB_WORKSPACE/tools/idf62-host.patch"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.espressif
+          key: espressif-${{ runner.os }}-9675f1c4-${{ matrix.target }}
+      - name: Install the toolchain
+        run: build-sdk/install.sh ${{ matrix.target }}
+      - name: Build and verify the factory, OTA and diagnostics images
+        run: |
+          . build-sdk/export.sh
+          if [[ "${{ matrix.board }}" == p4 ]]; then
+              tools/build-p4-usb.sh
+              tools/build-p4-usb.sh --ota
+              tools/build-p4-usb.sh --diag
+          else
+              tools/build.sh "${{ matrix.board }}"
+              tools/build.sh --ota "${{ matrix.board }}"
+              tools/build.sh --diag "${{ matrix.board }}"
+          fi

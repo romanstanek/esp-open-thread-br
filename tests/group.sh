@@ -5,7 +5,7 @@ lwip="${IDF_PATH:?Source ESP-IDF first}/components/lwip/lwip"
 core="$lwip/src/core"
 mkdir -p build-host
 flags=(-std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-       -DLAB_BBR=1 -DLAB_MLD=1 -DLAB_BTMF=1 -DLWIP_ETHERNET=1
+       -DLWIP_ETHERNET=1
        -I tests/lwip -I main -I "$IDF_PATH/components/openthread/openthread/include"
        -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 objects=()

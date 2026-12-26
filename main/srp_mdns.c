@@ -10,7 +10,7 @@
 #include "srp.h"
 
 #if !OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE || !OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE
-#error "srp_mdns.c requires OpenThread native mDNS with its public API (LAB_SRP_MDNS=ON)"
+#error "srp_mdns.c requires OpenThread native mDNS with its public API"
 #endif
 #if !defined(OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF) || OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF
 #error "Lab mDNS is opt-in. Set OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0"

@@ -43,12 +43,8 @@ build "$tmp/test-health-p4-san" "${p4[@]}" "${san[@]}"
 "$tmp/test-health-p4-san"
 "$tmp/test-health-p4-san" --emit-soak > "$tmp/p4.log"
 
-# Verify the extra outcome history on both BTMF host families.
-build "$tmp/test-health-btmf" -DLAB_BTMF=1 "${san[@]}"
-"$tmp/test-health-btmf"
-build "$tmp/test-health-p4-btmf" -DLAB_BTMF=1 "${p4[@]}" "${san[@]}"
-"$tmp/test-health-p4-btmf"
-for profile in test-health-btmf test-health-p4-btmf; do
+# Verify the echo outcome history on both host families.
+for profile in test-health-san test-health-p4-san; do
     "$tmp/$profile" --emit-echo > "$tmp/$profile.log"
     PYTHONPATH="$repo/tools" python3 -B - "$tmp/$profile.log" <<'CHECK'
 import sys

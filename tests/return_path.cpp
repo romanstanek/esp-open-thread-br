@@ -14,25 +14,13 @@
 #include "thread/neighbor_table.hpp"
 #include "thread/router_table.hpp"
 
-#ifdef OPENBR_WEIGHT_WIRE
-#include "weight_wire.h"
-#endif
 #include "../main/election_neighbor.h"
 
 namespace ot {
 namespace Nexus {
 
 #include "weight_queries.hpp"
-#ifdef OPENBR_WEIGHT_WIRE
-#include "weight_ingress.hpp"
-#endif
-#ifdef OPENBR_WEIGHT_POLICY
-#include "weight_policy.hpp"
-#endif
 
-#ifdef OPENBR_WEIGHT_RECOVERY
-extern "C" void WeightTrialGateway(NetworkData::Notifier *owner, uint16_t leader);
-#endif
 
 static void PublishRoute(Node &node, int8_t preference)
 {
@@ -106,19 +94,6 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     Node &b = sim.CreateNode();
     Node &peer = sim.CreateNode();
     sim.AdvanceTime(0);
-#ifdef OPENBR_WEIGHT_POLICY
-    if (loss == Loss::WeightedLeader)
-    {
-        // Same startup sequence as Node::Form with the lab network name.
-        MeshCoP::Dataset::Info info;
-        SuccessOrQuit(info.GenerateRandom(a));
-        SuccessOrQuit(info.Update<MeshCoP::Dataset::kNetworkName>().Set(LAB_NAME));
-        a.Get<MeshCoP::ActiveDatasetManager>().SaveLocal(info);
-        a.Get<ThreadNetif>().Up();
-        SuccessOrQuit(a.Get<Mle::Mle>().Start());
-    }
-    else
-#endif
     {
         a.Form();
     }
@@ -141,21 +116,6 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         Publish(a);
         Publish(b);
     }
-#ifdef OPENBR_WEIGHT_POLICY
-    WeightPolicy policy;
-    if (weighted)
-    {
-        policy.Start(b);
-        for (unsigned i = 0; i < 20; ++i)
-        {
-            policy.Poll();
-            sim.AdvanceTime(500);
-        }
-        policy.Poll();
-        VerifyOrQuit(policy.partition.qualified_router);
-    }
-    else
-#endif
     {
         sim.AdvanceTime(10000);
     }
@@ -192,10 +152,6 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     uint16_t target = loseReplacement ? failed : survivor;
     uint32_t elapsed = 0;
     const char *action = "none";
-#ifdef OPENBR_WEIGHT_RECOVERY
-    if (weighted)
-        WeightTrialGateway(&live.Get<NetworkData::Notifier>(), failed);
-#endif
     if (loss == Loss::Demote || loseReplacement)
     {
         action = loseReplacement ? "lose-replacement" : "demote";
@@ -260,18 +216,7 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(extra));
         replies.start = sim.GetNow().GetValue();
     }
-#ifdef OPENBR_WEIGHT_WIRE
-    WeightIngress ingress;
-    if (weighted) weight_wire_start();
-#endif
     auto sendProbe = [&](uint16_t id) {
-#ifdef OPENBR_WEIGHT_WIRE
-        if (weighted)
-        {
-            ingress.Ping(live, dst, src, id, sim.GetNow().GetValue() - replies.start);
-            return;
-        }
-#endif
         live.SendEchoRequest(dst, id, 0, 64, &src);
     };
     lost.SetPowered(false);
@@ -291,17 +236,6 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         uint16_t before = next();
         uint32_t previous = expiries();
         sendProbe(i);
-#ifdef OPENBR_WEIGHT_POLICY
-        if (weighted)
-        {
-            for (unsigned step = 0; step < interval; ++step)
-            {
-                policy.Poll();
-                sim.AdvanceTime(1);
-            }
-        }
-        else
-#endif
         {
             sim.AdvanceTime(interval);
         }
@@ -358,21 +292,11 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
             bool split = false;
             for (elapsed = 5 * interval; elapsed < 200000; ++elapsed)
             {
-#ifdef OPENBR_WEIGHT_POLICY
-                policy.Poll();
-#endif
                 const bool same = otThreadGetPartitionId(gateway) == otThreadGetPartitionId(endpoint);
                 if (!elected && mle.IsLeader())
                 {
                     elected = elapsed;
-#ifdef OPENBR_WEIGHT_WIRE
-                    ingress.Hold(elapsed);
-#endif
                     VerifyOrQuit(otThreadGetLeaderWeight(gateway) == 66);
-#ifdef OPENBR_WEIGHT_REGISTER
-                    SuccessOrQuit(otBorderRouterRegister(gateway));
-                    printf("weighted register_requested_ms=%u\n", elapsed);
-#endif
                     // The new partition has already sampled the local weight.
                     otThreadSetLocalLeaderWeight(gateway, 65);
                 }
@@ -395,30 +319,13 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 if (!selected && error == kErrorNone && hop == survivor)
                 {
                     selected = elapsed;
-#ifdef OPENBR_WEIGHT_RECOVERY
-                    VerifyOrQuit(joined && registered == elected && selected == joined);
-#else
                     VerifyOrQuit(joined && registered > joined);
-#endif
                 }
                 if (selected)
                 {
                     VerifyOrQuit(same && pmle.IsChild() && error == kErrorNone && hop == survivor);
                     VerifyOrQuit(route(survivor) == Route::Medium && route(failed) == Route::Absent);
                 }
-#ifdef OPENBR_WEIGHT_RESTART
-                // Match a single simulated 100 ms polling opportunity after
-                // child reattachment. The full firmware eligibility gate is absent.
-                if (elected && elapsed == elected + 1400)
-                {
-                    VerifyOrQuit(joined && selected && !replies.count);
-                    RestartWeightedQuery(live, dst);
-                }
-#endif
-#ifdef OPENBR_WEIGHT_WIRE
-                if (ingress.holding && policy.released && policy.prefixReady)
-                    ingress.Release(live, dst, src, elapsed);
-#endif
                 if (elapsed % interval == 0)
                 {
                     const uint16_t seq = elapsed / interval + 1;
@@ -450,14 +357,6 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 }
                 sim.AdvanceTime(1);
             }
-#ifdef OPENBR_WEIGHT_POLICY
-            VerifyOrQuit(policy.ot == gateway && policy.promotion - replies.start == elected);
-            policy.Finish(replies.start);
-#ifdef OPENBR_WEIGHT_WIRE
-            VerifyOrQuit(!ingress.holding && ingress.submitted == replies.last);
-            weight_wire_finish();
-#endif
-#endif
             SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(extra));
             VerifyOrQuit(elapsed < 200000 && first && stale && absent && !replies.duplicates);
             VerifyOrQuit(replies.count == 6 && replies.last == first + 5);
@@ -465,27 +364,7 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 VerifyOrQuit(replies.at[id] >= selected && replies.at[id] >= (id - 1) * interval);
             printf("weighted arrival_ms=%u next_ms=%u sixth_ms=%u\n",
                    replies.at[first], replies.at[first + 1], replies.at[first + 5]);
-#ifdef OPENBR_WEIGHT_RECOVERY
-            WeightTrialGateway(nullptr, 0);
-#if defined(OPENBR_PREFIX_DELAY)
-            if (OPENBR_PREFIX_DELAY < LAB_ELECTION_MS)
-            {
-                // Only the six-second resolver still retains probes 130–134.
-                VerifyOrQuit(first == (OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT == 6 ? 130 : 135));
-                VerifyOrQuit(replies.at[first] > elected + OPENBR_PREFIX_DELAY);
-            }
-            else VerifyOrQuit(first > 135);
-#elif defined(OPENBR_WEIGHT_RESTART) || defined(OPENBR_WEIGHT_POLICY)
-            // Two queued probes sent before route selection can arrive together.
-            VerifyOrQuit(first == 130 && replies.at[131] < 131000);
-#else
-            // A valid route can precede a working echo path.
-            VerifyOrQuit(first >= 6 + stale + absent);
-            printf("weighted routed_misses=%u\n", first - 6 - stale - absent);
-#endif
-#else
             VerifyOrQuit(first == 6 + stale + absent);
-#endif
             VerifyOrQuit(expiries() - startExpiries == 7);
             printf("weighted simulated=66 elected_ms=%u peer_child_ms=%u registered_ms=%u selected_ms=%u "
                    "stale_after_rollback=%u no_route=%u first_reply=%u missed=%u roles=leader/child "

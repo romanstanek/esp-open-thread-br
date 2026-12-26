@@ -1,4 +1,4 @@
-# Opt-in dual OTA layout (tools/build.sh --ota). See docs/ota-rollback.md.
+# Dual OTA layout (tools/build.sh --ota). See docs/operating.md.
 # nvs, phy_init and br_lab must stay byte-identical to partitions.csv.
 # ota_0 reuses the factory slot's flash range; 0x420000-0x500000 stays free.
 # Name, Type, SubType, Offset, Size
